@@ -40,6 +40,18 @@ MONGO_URI=mongodb://127.0.0.1:27017/wakeel_bench TENANT_ID=bench node scripts/be
 MONGO_URI=mongodb://127.0.0.1:27017/wakeel_bench TENANT_ID=bench node scripts/bench/inbox-explain.js --create-indexes
 ```
 
+## 3. The website widget (`widget-load.js`)
+
+Many visitors chatting on a website widget at once, the way `widget.js` does it: each writes one message,
+then asks for new messages every 3 s while the chat window is open (15 s while closed). The script signs its
+visitors itself, so it needs the server's `JWT_SECRET` (a test server only).
+
+```bash
+BASE_URL=http://localhost:3000 WIDGET_ID=<id of a test widget> SECRET=<JWT_SECRET of that server> \
+VISITORS=300 OPEN_SHARE=1 SECONDS=60 \
+node scripts/bench/widget-load.js
+```
+
 ## Measured on 2026-11-28 (a laptop: Docker MongoDB 7, MySQL 8, Redis 7; one api + one worker process)
 
 Inbox, 100,000 conversations and 500,000 messages of one account, 50 results asked for:
@@ -66,3 +78,15 @@ At 150/s the time is mostly waiting in the queue (p95 691 ms): one worker proces
 near its limit there. Raising the Meta webhook worker's concurrency, or a second `whatsapp-worker` process,
 is the next step when real traffic approaches that. Targets (2 s for a message to reach the agent's screen)
 held in both runs.
+
+Website widget (`widget-load.js`, one api process, every visitor with the chat window open):
+
+| Open chat windows | "New messages?" requests/s | p50 / p95 / p99 | First message (new conversation) p50 / p95 | api CPU |
+|---|---|---|---|---|
+| 300 | 96 | 7 / 14 / 19 ms | 21 / 60 ms | 40% of a core |
+| 1,500 | 483 | 2 / 4 / 7 ms | 20 / 50 ms | 89% |
+| 3,000 | 939 | 1 / 4 / 21 ms | 1,123 / 4,001 ms | 125% (saturated) |
+
+Each poll is cheap (indexed, 1–7 ms), but every open window is a request every 3 s: one api process runs out
+of CPU near 900 requests/s (about 3,000 open windows), and the first to suffer are new conversations. Pushing
+new messages to the widget (server-sent events) instead of polling removes that cost.

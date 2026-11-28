@@ -40,6 +40,16 @@ class AIController {
     }
   }
 
+  async rewriteReply(req, res, next) {
+    try {
+      const mode = req.body?.mode === 'translate' ? 'translate' : 'polish';
+      const tone = ['default', 'shorter', 'formal', 'friendly'].includes(req.body?.tone) ? req.body.tone : 'default';
+      res.json({ success: true, data: await aiService.rewriteReply(req.tenant.id, req.params.threadId, { text: req.body?.text, mode, tone, language: req.body?.language }) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async suggestStage(req, res, next) {
     try {
       const suggestion = await aiService.suggestStage(req.tenant.id, req.params.threadId);

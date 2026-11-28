@@ -56,6 +56,24 @@ router.get('/quick-replies', chatController.getQuickReplies.bind(chatController)
 router.post('/quick-replies', chatController.createQuickReply.bind(chatController));
 router.delete('/quick-replies/:id', chatController.deleteQuickReply.bind(chatController));
 
+// Composer quick actions (meeting link, saved places); the messages themselves go through POST .../messages
+const chatActions = require('./chat.actions.service');
+const { memberKey } = require('../../middleware/auth.middleware');
+const handle = (fn) => async (req, res, next) => {
+  try {
+    res.json({ success: true, data: await fn(req) });
+  } catch (error) {
+    if (error?.status) return res.status(error.status).json({ error: { message: error.message, code: error.code } });
+    next(error);
+  }
+};
+router.get('/quick-actions', handle(req => chatActions.config(req.tenant.id, memberKey(req))));
+router.put('/quick-actions/meeting-link', handle(req => chatActions.saveMeetingLink(req.tenant.id, memberKey(req), req.body?.link)));
+router.post('/meetings', handle(req => chatActions.createMeeting(req.tenant.id, memberKey(req), req.body)));
+router.post('/places/resolve', handle(req => chatActions.resolvePlace(req.body?.link)));
+router.post('/places', requirePermission('can_manage_settings'), handle(req => chatActions.addPlace(req.tenant.id, req.body)));
+router.delete('/places/:placeId', requirePermission('can_manage_settings'), handle(req => chatActions.removePlace(req.tenant.id, req.params.placeId)));
+
 // Conversation tags & stage
 router.put('/threads/:threadId/tags', chatTagController.setThreadTags.bind(chatTagController));
 

@@ -47,6 +47,8 @@ const routes = [
   { path: '/connect', component: Connect, meta: { requiresAuth: true } },
   { path: '/connect-meta', component: () => import('../views/ConnectMeta.vue'), meta: { requiresAuth: true } },
   { path: '/live-chat', component: LiveChat, meta: { requiresAuth: true } },
+  // Google sends a team member back here after connecting Google Meet (Live Chat quick actions)
+  { path: '/google-connected', component: () => import('../views/GoogleConnected.vue'), meta: { requiresAuth: true, hideSidebar: true } },
   { path: '/tickets', component: Tickets, meta: { requiresAuth: true } },
   { path: '/ticket-categories', component: () => import('../views/TicketCategories.vue'), meta: { requiresAuth: true } },
   { path: '/ticket-settings', component: () => import('../views/TicketSettings.vue'), meta: { requiresAuth: true } },
@@ -136,6 +138,7 @@ router.beforeEach((to, from, next) => {
       '/connect': perms.can_manage_settings,
       '/connect-meta': perms.can_manage_settings,
       '/live-chat': perms.can_view_live_chat,
+      '/google-connected': perms.can_view_live_chat,
       '/tasks': perms.can_view_live_chat,
       '/tickets': perms.can_view_live_chat, // Using live-chat permission for tickets for now, or true
       '/contacts': perms.can_manage_contacts,

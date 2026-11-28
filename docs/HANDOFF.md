@@ -148,6 +148,7 @@
 - الوسوم ومراحل العميل.
 - صلاحيات رؤية المحادثات.
 - **صلاحيات الأرقام** (`channels/channel.access.js`): المالك ومفاتيح API والموظف بدور ADMIN يشوفوا كل الأرقام ويتنقلوا بينها. باقي الموظفين: رقمهم المخصص وأرقام فرقهم فقط، والموظف بلا رقم ولا فريق يشوف كل الأرقام. السيرفر يرفض أي رقم غيرها بـ 403 `CHANNEL_NOT_ALLOWED` بمسارات Meta والإرسال والحملات، و`GET /meta/channels` يرجّع المسموح فقط. قائمة «رقم واتساب النشط» صارت بأعلى القائمة الجانبية.
+- **إجراءات سريعة ⚡ بـ Live Chat** (`components/chat/QuickActions.vue`، `chat/chat.quick.js`، `chat/chat.actions.service.js`): رابط اجتماع (Google Meet من تقويم الموظف نفسه عبر `integrations/google.service.js`، أو غرفته الثابتة Zoom/Teams، أو غرفة Jitsi فورية مجانية)، وسؤال بأزرار (أكتر من 3 = قائمة على واتساب)، ورابط بزر، وموقع (دبوس على واتساب، ورابط Google Maps بباقي القنوات؛ الأماكن المحفوظة بـ `ChatSettings.places`)، وترجمة الرد للغة العميل أو تحسين صياغته (`POST /ai/threads/:id/rewrite-reply`، ميزة `rewrite_reply`). كلها بتمشي بنفس مسار رد الموظف (`POST /chat/threads/:id/messages` مع `interactive` أو `location`). موقع العميل الوارد صار يظهر كبطاقة خريطة. Google يحتاج `GOOGLE_CLIENT_ID` و`GOOGLE_CLIENT_SECRET` ورابط الرجوع `APP_URL/google-connected`؛ التوكنات مشفّرة (`utils/secretBox.js`، المفتاح `TOKEN_ENCRYPTION_KEY` أو `JWT_SECRET`).
 - محرر السير المرئي، مع خطوة الموظف الذكي وخطوة زر الرابط.
 - الموظف الذكي (Gemini) مع حصص لكل باقة.
 - المحادثات الداخلية للفريق، والمهام.

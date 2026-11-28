@@ -82,6 +82,7 @@ app.use('/api/v1/channels', require('./modules/channels/channels.routes'));
 app.use('/api/v1/webchat', require('./modules/webchat/webchat.routes'));
 app.use('/api/v1/social', require('./modules/social/social.routes'));
 app.use('/api/v1/tiktok', require('./modules/tiktok/tiktok.routes'));
+app.use('/api/v1/integrations/google', require('./modules/integrations/google.routes'));
 
 // The public API reference: /api/docs (interactive page) and /api/openapi.json
 app.use('/api', require('./docs/docs.routes'));

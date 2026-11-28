@@ -281,8 +281,24 @@
                 <span v-else class="media-placeholder">[Media: {{ msg.type }}]</span>
               </div>
               
-              <!-- Text Content -->
-              <p v-if="msg.content" dir="auto" :class="{ 'internal-note-text': msg.isInternal || msg.type === 'INTERNAL_NOTE' }">{{ msg.content }}</p>
+              <!-- A place (sent from ⚡ or shared by the customer) -->
+              <a v-if="msg.type === 'LOCATION' && msg.location" :href="`https://maps.google.com/?q=${msg.location.latitude},${msg.location.longitude}`" target="_blank" rel="noopener" class="msg-place">
+                <span class="msg-place-pin"><i class="fas fa-location-dot"></i></span>
+                <span class="msg-place-text"><b>{{ msg.location.name || (isAr ? 'موقع' : 'Location') }}</b><small v-if="msg.location.address">{{ msg.location.address }}</small><small class="msg-place-open">{{ isAr ? 'فتح في الخريطة' : 'Open in Maps' }}</small></span>
+              </a>
+
+              <!-- Text Content (buttons and places show their own text) -->
+              <p v-if="msg.interactive?.body && msg.direction === 'OUTBOUND'" dir="auto" class="msg-lines">{{ msg.interactive.body }}</p>
+              <p v-else-if="msg.content && !(msg.type === 'LOCATION' && msg.location)" dir="auto" :class="{ 'internal-note-text': msg.isInternal || msg.type === 'INTERNAL_NOTE' }">{{ msg.content }}</p>
+              <!-- The buttons the customer sees under the message -->
+              <div v-if="msg.direction === 'OUTBOUND' && (msg.interactive?.options?.length || msg.interactive?.link)" class="msg-buttons">
+                <a v-if="msg.interactive.link" :href="msg.interactive.link.url" target="_blank" rel="noopener" class="msg-button" :title="msg.interactive.link.url">
+                  <i class="fas fa-arrow-up-right-from-square"></i> {{ msg.interactive.link.text }}
+                </a>
+                <template v-else>
+                  <span v-for="o in msg.interactive.options" :key="o.id || o.title" class="msg-button">{{ o.title }}</span>
+                </template>
+              </div>
               <div v-if="msg.mentions && msg.mentions.length" class="note-mentions">
                 <span v-for="key in msg.mentions" :key="key" class="mention-chip" :class="{ me: key === myMemberKey }">
                   @{{ key === myMemberKey ? (isAr ? 'أنت' : 'you') : memberDisplayName(key) }}
@@ -414,10 +430,10 @@
           <!-- AI reply draft: the agent reviews it, then uses it in the composer -->
           <div v-if="replyDraft.open" class="reply-draft" :dir="isAr ? 'rtl' : 'ltr'">
             <div class="reply-draft-head">
-              <span><i class="fas fa-wand-magic-sparkles"></i> {{ isAr ? 'رد مقترح' : 'Suggested reply' }}</span>
+              <span><i class="fas" :class="draftHead.icon"></i> {{ draftHead.title }}</span>
               <button type="button" class="reply-draft-close" @click="closeReplyDraft" :title="isAr ? 'إغلاق' : 'Close'"><i class="fas fa-xmark"></i></button>
             </div>
-            <div v-if="replyDraft.loading" class="reply-draft-loading"><i class="fas fa-spinner fa-spin"></i> {{ isAr ? 'يكتب الذكاء الاصطناعي مسودة من معلومات نشاطك…' : 'Writing a draft from your business info…' }}</div>
+            <div v-if="replyDraft.loading" class="reply-draft-loading"><i class="fas fa-spinner fa-spin"></i> {{ draftHead.loading }}</div>
             <div v-else-if="replyDraft.error" class="reply-draft-error">{{ replyDraft.error }}</div>
             <template v-else>
               <p class="reply-draft-text" dir="auto">{{ replyDraft.text }}</p>
@@ -425,7 +441,7 @@
                 <i class="fas fa-triangle-exclamation"></i>
                 <span>{{ isAr ? 'أكمل قبل الإرسال:' : 'Fill in before sending:' }} {{ replyDraft.missing }}</span>
               </div>
-              <div v-if="!replyDraft.hasKnowledge" class="reply-draft-missing">
+              <div v-if="replyDraft.kind === 'suggest' && !replyDraft.hasKnowledge" class="reply-draft-missing">
                 <i class="fas fa-circle-info"></i>
                 <span>{{ isAr ? 'لا توجد معلومات نشاط محفوظة، فالاقتراح عام.' : 'No business info saved, so the draft is generic.' }} <router-link to="/ai-agent" class="underline">{{ isAr ? 'أضفها من صفحة الموظف الذكي' : 'Add it on the AI agent page' }}</router-link></span>
               </div>
@@ -434,15 +450,17 @@
               <button type="button" class="reply-draft-use" :disabled="replyDraft.loading || !replyDraft.text" @click="useReplyDraft">
                 <i class="fas fa-pen"></i> {{ isAr ? 'استخدمه وعدّله' : 'Use and edit' }}
               </button>
-              <button
-                v-for="t in replyTones"
-                :key="t.key"
-                type="button"
-                class="reply-draft-tone"
-                :class="{ on: replyDraft.tone === t.key }"
-                :disabled="replyDraft.loading"
-                @click="suggestReply(t.key)"
-              >{{ t.label }}</button>
+              <template v-if="replyDraft.kind !== 'translate'">
+                <button
+                  v-for="t in replyTones"
+                  :key="t.key"
+                  type="button"
+                  class="reply-draft-tone"
+                  :class="{ on: replyDraft.tone === t.key }"
+                  :disabled="replyDraft.loading"
+                  @click="replyDraft.kind === 'polish' ? rewriteReply('polish', t.key) : suggestReply(t.key)"
+                >{{ t.key === 'default' && replyDraft.kind === 'polish' ? (isAr ? 'صياغة أخرى' : 'Another wording') : t.label }}</button>
+              </template>
             </div>
           </div>
 
@@ -489,6 +507,20 @@
             <button type="button" class="btn-attach" @click="$refs.fileInput.click()" title="إرفاق ملف">
               <i class="fas fa-paperclip"></i>
             </button>
+            <QuickActions
+              v-if="!isInternal && !channelMissing && !windowExpired && !socialClosed"
+              :key="selectedThread.id"
+              :thread-id="selectedThread.id"
+              :kind="threadKind(selectedThread)"
+              :customer-name="selectedThread.contactName || contactSub(selectedThread)"
+              :customer-email="selectedThread.contactInfo?.email || ''"
+              :is-ar="isAr"
+              :ai-configured="aiConfigured"
+              :has-draft="!!newMessage.trim()"
+              :can-manage-places="canManageLabels"
+              :send="sendQuick"
+              @rewrite="rewriteReply"
+            />
             <button 
               type="button" 
               class="btn-attach btn-lock-toggle" 
@@ -643,6 +675,7 @@ import TaskModal from '../components/TaskModal.vue'
 import StagePicker from '../components/chat/StagePicker.vue'
 import TagPicker from '../components/chat/TagPicker.vue'
 import TemplateSendModal from '../components/chat/TemplateSendModal.vue'
+import QuickActions from '../components/chat/QuickActions.vue'
 import ShareToTeamModal from '../components/chat/ShareToTeamModal.vue'
 import AssignTicketModal from '../components/tickets/AssignTicketModal.vue'
 import CloseTicketModal from '../components/tickets/CloseTicketModal.vue'
@@ -797,7 +830,18 @@ const openThreadFromLink = async () => {
 const aiConfigured = ref(false)
 
 // ─── AI: suggested reply ──────────────────────────────────────
-const replyDraft = ref({ open: false, loading: false, text: '', missing: '', hasKnowledge: true, error: '', tone: 'default', threadId: null })
+// kind: 'suggest' (AI reply from the business info) | 'translate' / 'polish' (the agent's own text, ⚡ menu)
+const replyDraft = ref({ open: false, loading: false, text: '', missing: '', hasKnowledge: true, error: '', tone: 'default', threadId: null, kind: 'suggest', source: '', language: '' })
+const draftHead = computed(() => {
+  const d = replyDraft.value
+  if (d.kind === 'translate') return {
+    icon: 'fa-language',
+    title: d.language ? (isAr.value ? `الترجمة: ${d.language}` : `Translation: ${d.language}`) : (isAr.value ? 'الترجمة' : 'Translation'),
+    loading: isAr.value ? 'يترجم ردك إلى لغة العميل…' : 'Translating your reply into the customer\'s language…'
+  }
+  if (d.kind === 'polish') return { icon: 'fa-spell-check', title: isAr.value ? 'صياغة محسّنة' : 'Polished reply', loading: isAr.value ? 'يحسّن صياغة ردك…' : 'Polishing your reply…' }
+  return { icon: 'fa-wand-magic-sparkles', title: isAr.value ? 'رد مقترح' : 'Suggested reply', loading: isAr.value ? 'يكتب الذكاء الاصطناعي مسودة من معلومات نشاطك…' : 'Writing a draft from your business info…' }
+})
 const replyTones = computed(() => [
   { key: 'default', label: isAr.value ? 'اقتراح آخر' : 'Another one' },
   { key: 'shorter', label: isAr.value ? 'أقصر' : 'Shorter' },
@@ -809,7 +853,7 @@ const closeReplyDraft = () => { replyDraft.value = { ...replyDraft.value, open: 
 const suggestReply = async (tone = 'default') => {
   const thread = selectedThread.value
   if (!thread) return
-  replyDraft.value = { open: true, loading: true, text: '', missing: '', hasKnowledge: true, error: '', tone, threadId: thread.id }
+  replyDraft.value = { open: true, loading: true, text: '', missing: '', hasKnowledge: true, error: '', tone, threadId: thread.id, kind: 'suggest', source: '', language: '' }
   try {
     const res = await axios.post(`/api/v1/ai/threads/${thread.id}/suggest-reply`, { tone })
     // The agent may have opened another conversation meanwhile
@@ -824,6 +868,29 @@ const suggestReply = async (tone = 'default') => {
       error: raw === 'The customer has not written anything yet'
         ? (isAr.value ? 'لم يكتب العميل شيئاً بعد.' : 'The customer has not written anything yet.')
         : (aiErrorMessage(err, isAr.value) || (isAr.value ? 'تعذّر اقتراح رد.' : 'Could not suggest a reply.'))
+    }
+  }
+}
+
+// ⚡ Translate / Polish: the agent's typed reply, rewritten for them to review before sending
+const rewriteReply = async (mode, tone = 'default') => {
+  const thread = selectedThread.value
+  const source = replyDraft.value.open && replyDraft.value.kind === mode && replyDraft.value.source ? replyDraft.value.source : newMessage.value.trim()
+  if (!thread || !source) return
+  replyDraft.value = { open: true, loading: true, text: '', missing: '', hasKnowledge: true, error: '', tone, threadId: thread.id, kind: mode, source, language: '' }
+  try {
+    const res = await axios.post(`/api/v1/ai/threads/${thread.id}/rewrite-reply`, { text: source, mode, tone })
+    if (selectedThread.value?.id !== thread.id) return
+    replyDraft.value = { ...replyDraft.value, loading: false, text: res.data.data.text, language: res.data.data.language || '' }
+  } catch (err) {
+    if (selectedThread.value?.id !== thread.id) return
+    const raw = err.response?.data?.error?.message || ''
+    replyDraft.value = {
+      ...replyDraft.value,
+      loading: false,
+      error: /has not written anything yet/.test(raw)
+        ? (isAr.value ? 'لم يكتب العميل شيئاً بعد، فلغته غير معروفة.' : 'The customer has not written anything yet, so their language is unknown.')
+        : (aiErrorMessage(err, isAr.value) || (isAr.value ? 'تعذّر تعديل الرد.' : 'Could not rewrite the reply.'))
     }
   }
 }
@@ -1507,6 +1574,57 @@ const uploadFile = async (file = attachment.value) => {
   }
 }
 
+// Replying in a conversation another team member has asks once per conversation
+async function confirmReplyOnColleagueTicket(thread) {
+  if (!ownedByColleague.value || replyConfirmedFor === thread.id) return true
+  const owner = getAssignedUserName(activeTicket.value.assignedToId) || (isAr.value ? 'زميلك' : 'your colleague')
+  const answer = await Swal.fire({
+    icon: 'question',
+    title: isAr.value ? `المحادثة عند ${owner}` : `${owner} has this conversation`,
+    text: isAr.value ? 'ردّك سيصل للعميل، والتذكرة تبقى عنده. للتنسيق يمكنك كتابة ملاحظة داخلية بدلاً من ذلك.' : 'Your reply reaches the customer and the ticket stays with them. To coordinate, write a team note instead.',
+    showCancelButton: true,
+    confirmButtonColor: '#FF6600',
+    confirmButtonText: isAr.value ? 'أرسل الرد' : 'Send the reply',
+    cancelButtonText: isAr.value ? 'إلغاء' : 'Cancel'
+  })
+  if (!answer.isConfirmed) return false
+  replyConfirmedFor = thread.id
+  return true
+}
+
+// ⚡ quick actions (question with buttons, link button, meeting link, place): sent like a reply.
+// Returns true when the server took it; on a failure the action's window stays open with what was typed.
+const sendQuick = async (payload) => {
+  const thread = selectedThread.value
+  if (!thread || !(await confirmReplyOnColleagueTicket(thread))) return false
+  const tempId = `pending-${++pendingSeq}`
+  const it = payload.interactive
+  messages.value.push({
+    id: tempId, threadId: thread.id, direction: 'OUTBOUND', type: payload.location ? 'LOCATION' : 'INTERACTIVE',
+    content: it ? it.body : (payload.location.name || ''), interactive: it ? { ...it, options: it.options?.map(title => ({ title })) } : undefined,
+    location: payload.location, status: 'SENDING', pending: true, createdAt: new Date().toISOString()
+  })
+  scrollToBottom()
+  try {
+    const sentMsg = (await axios.post(`/api/v1/chat/threads/${thread.id}/messages`, payload)).data.data
+    const tempIdx = messages.value.findIndex(m => m.id === tempId)
+    const realIdx = messages.value.findIndex(m => m.id === sentMsg.id)
+    if (tempIdx !== -1 && realIdx === -1) messages.value.splice(tempIdx, 1, sentMsg)
+    else if (tempIdx !== -1) messages.value.splice(tempIdx, 1)
+    const row = threads.value.find(t => t.id === thread.id)
+    if (row) {
+      row.lastMessageAt = sentMsg.createdAt
+      threads.value.sort((a, b) => new Date(b.lastMessageAt) - new Date(a.lastMessageAt))
+    }
+    scrollToBottom()
+    return true
+  } catch (error) {
+    const idx = messages.value.findIndex(m => m.id === tempId)
+    if (idx !== -1) messages.value.splice(idx, 1)
+    throw error
+  }
+}
+
 // The message appears at once (with a clock) and is replaced by the saved one when the server answers, so the
 // agent can keep typing without waiting for WhatsApp; if sending fails the text goes back into the box.
 const sendMessage = async () => {
@@ -1517,20 +1635,7 @@ const sendMessage = async () => {
   if (!text && !file) return
 
   const internal = isInternal.value
-  if (!internal && ownedByColleague.value && replyConfirmedFor !== thread.id) {
-    const owner = getAssignedUserName(activeTicket.value.assignedToId) || (isAr.value ? 'زميلك' : 'your colleague')
-    const answer = await Swal.fire({
-      icon: 'question',
-      title: isAr.value ? `المحادثة عند ${owner}` : `${owner} has this conversation`,
-      text: isAr.value ? 'ردّك سيصل للعميل، والتذكرة تبقى عنده. للتنسيق يمكنك كتابة ملاحظة داخلية بدلاً من ذلك.' : 'Your reply reaches the customer and the ticket stays with them. To coordinate, write a team note instead.',
-      showCancelButton: true,
-      confirmButtonColor: '#FF6600',
-      confirmButtonText: isAr.value ? 'أرسل الرد' : 'Send the reply',
-      cancelButtonText: isAr.value ? 'إلغاء' : 'Cancel'
-    })
-    if (!answer.isConfirmed) return
-    replyConfirmedFor = thread.id
-  }
+  if (!internal && !(await confirmReplyOnColleagueTicket(thread))) return
   const mentions = internal ? mentionedKeys(newMessage.value) : []
   let type = 'TEXT'
   if (file) {
@@ -2354,6 +2459,18 @@ onUnmounted(() => {
   font-size: 0.65rem;
   opacity: 0.8;
 }
+
+.msg-lines { white-space: pre-wrap; }
+/* Buttons of an interactive message, as the customer sees them */
+.msg-buttons { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.msg-button { display: block; text-align: center; padding: 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.7); border: 1px solid rgba(15, 23, 42, 0.08); color: #027eb5; font-size: 0.8rem; font-weight: 600; text-decoration: none; }
+a.msg-button:hover { background: #fff; }
+.msg-place { display: flex; align-items: center; gap: 10px; padding: 10px; margin-bottom: 4px; border-radius: 10px; background: linear-gradient(135deg, #dcfce7, #e0f2fe); text-decoration: none; min-width: 200px; }
+.msg-place-pin { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: #fff; color: #dc2626; flex-shrink: 0; }
+.msg-place-text { display: flex; flex-direction: column; min-width: 0; }
+.msg-place-text b { color: #0f172a; font-size: 0.85rem; }
+.msg-place-text small { color: #475569; font-size: 0.72rem; }
+.msg-place-text .msg-place-open { color: #0369a1; font-weight: 600; }
 
 .template-badge {
   display: inline-flex;

@@ -27,6 +27,8 @@ const ChatMessageSchema = new mongoose.Schema({
   // Buttons of a message the customer can tap, for channels that draw them (the website widget):
   // { body, options: [{ id, title }] } for a question, { body, link: { text, url } } for a link button
   interactive: { type: mongoose.Schema.Types.Mixed, default: undefined },
+  // A place sent or received (type LOCATION): { latitude, longitude, name, address }
+  location: { type: mongoose.Schema.Types.Mixed, default: undefined },
   // Internal notes: team members mentioned with @ (member keys: 'owner' or sub-user id)
   mentions: { type: [String], default: [] }
 }, {

@@ -43,6 +43,15 @@ const SUGGESTION_SCHEMA = {
   required: ['reply', 'missing']
 };
 
+const REWRITE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    text: { type: 'STRING', description: 'The rewritten message' },
+    language: { type: 'STRING', description: 'In Arabic: the language of the rewritten message' }
+  },
+  required: ['text', 'language']
+};
+
 class AIService {
   /** Short summary saved on a ticket when it closes. Never throws (closing must not fail). */
   async summarizeTicket(tenantId, threadId) {
@@ -131,6 +140,52 @@ class AIService {
       missing: String(result.missing || '').trim().slice(0, 300),
       hasKnowledge: !!knowledge
     };
+  }
+
+  /**
+   * The agent's own draft, rewritten before they send it (they review it first):
+   *   mode 'translate' → into the language the customer writes in (or `language` when given)
+   *   mode 'polish'    → spelling, grammar and clarity in the draft's own language; `tone` as in suggestReply
+   * Names, numbers, links and [placeholders] are kept as they are. → { text, language }
+   */
+  async rewriteReply(tenantId, threadId, { text, mode = 'polish', tone = 'default', language = null } = {}) {
+    const draft = String(text || '').trim();
+    if (!draft) throw { status: 400, message: 'Write the reply first' };
+    if (draft.length > 4000) throw { status: 400, message: 'The reply is too long to rewrite' };
+    const thread = await loadThread(tenantId, threadId);
+
+    let task;
+    let context = '';
+    if (mode === 'translate') {
+      const target = String(language || '').trim().slice(0, 40);
+      if (target) {
+        task = `ترجم مسودة الموظف إلى هذه اللغة: ${target}.`;
+      } else {
+        const customer = (await recentMessages(thread._id, 30)).filter(m => m.direction === 'INBOUND' && String(m.content || '').trim());
+        if (!customer.length) throw { status: 400, message: 'The customer has not written anything yet, so their language is unknown' };
+        task = 'ترجم مسودة الموظف إلى اللغة (واللهجة إن أمكن) التي يكتب بها العميل في رسائله أدناه. إذا كانت المسودة مكتوبة بلغة العميل أصلاً فأعدها كما هي مع تصحيح بسيط فقط.';
+        context = `\n\nرسائل العميل الأخيرة:\n${customer.slice(-8).map(m => `- ${String(m.content).slice(0, 300)}`).join('\n')}`;
+      }
+    } else {
+      task = 'حسّن مسودة الموظف: صحّح الإملاء والقواعد واجعلها واضحة ومهذبة ومناسبة لواتساب، بنفس لغة المسودة ولهجتها، ولا تضف معلومات جديدة.';
+      if (REPLY_TONES[tone]) task += ` ${REPLY_TONES[tone]}`;
+    }
+
+    const result = await aiClient.generate(tenantId, {
+      feature: 'rewrite_reply',
+      system: [
+        'أنت تساعد موظف خدمة عملاء قبل أن يرسل رسالته للعميل عبر واتساب.',
+        task,
+        'قواعد: حافظ على المعنى والأسماء والأرقام والروابط والإيموجي وأي نص [بين أقواس مربعة] كما هي. لا Markdown. أعد نص الرسالة فقط في text، واسم لغة الناتج بالعربية في language (مثل: الإنجليزية، العربية).'
+      ].join('\n'),
+      contents: [{ role: 'user', text: `مسودة الموظف:\n${draft}${context}` }],
+      schema: REWRITE_SCHEMA,
+      temperature: 0.2,
+      maxOutputTokens: 1200
+    });
+    const out = String(result.text || '').trim().slice(0, 4096);
+    if (!out) throw { status: 502, message: 'The AI did not return a text. Try again.' };
+    return { text: out, language: String(result.language || '').trim().slice(0, 40) || null };
   }
 
   /**

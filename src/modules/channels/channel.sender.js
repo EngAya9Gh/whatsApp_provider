@@ -10,7 +10,7 @@
 //   TikTok → TikTok's Business Messaging API.
 const crypto = require('crypto');
 const metaService = require('../meta/meta.service');
-const { isWebchat, isSocial, isTikTok } = require('./channel.kinds');
+const { isWebchat, isSocial, isTikTok, isWhatsAppCloud } = require('./channel.kinds');
 
 const kept = () => ({ messages: [{ id: `web.${crypto.randomBytes(8).toString('hex')}` }] });
 const social = () => require('../social/social.sender');
@@ -30,5 +30,9 @@ module.exports = {
   /** buttons: [{ id, text }] */
   sendButtons: (channel, to, body, buttons, opts) => route(channel, 'sendButtons', [to, body, buttons], opts),
   sendList: (channel, to, header, body, buttonLabel, sections, opts) => route(channel, 'sendList', [to, header, body, buttonLabel, sections], opts),
-  sendLinkButton: (channel, to, body, buttonText, url, opts) => route(channel, 'sendLinkButton', [to, body, buttonText, url], opts)
+  sendLinkButton: (channel, to, body, buttonText, url, opts) => route(channel, 'sendLinkButton', [to, body, buttonText, url], opts),
+  /** place: { latitude, longitude, name, address } → a map pin on WhatsApp, a Google Maps link elsewhere */
+  sendLocation: (channel, to, place, opts) => (isWhatsAppCloud(channel)
+    ? metaService.sendLocation(channel, to, place.latitude, place.longitude, place.name, place.address)
+    : route(channel, 'sendText', [to, require('../chat/chat.quick').locationText(place)], opts))
 };

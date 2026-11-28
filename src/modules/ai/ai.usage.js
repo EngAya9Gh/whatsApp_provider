@@ -3,7 +3,7 @@
 // admin enters in Settings (Google's price list for the model), and only counts the shared platform key.
 const prisma = require('../../config/prisma');
 
-const FEATURES = ['agent_reply', 'suggest_reply', 'chat_summary', 'ticket_summary', 'stage_suggestion', 'other'];
+const FEATURES = ['agent_reply', 'suggest_reply', 'rewrite_reply', 'chat_summary', 'ticket_summary', 'stage_suggestion', 'other'];
 
 /** 'YYYY-MM' (UTC month; default: this month) → { month, from, to } */
 function monthRange(month, now = new Date()) {

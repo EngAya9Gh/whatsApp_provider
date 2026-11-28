@@ -177,14 +177,16 @@ async function processStatusUpdate(channelId, tenantId, payload) {
     logger.error(`[MetaWebhookWorker] Message ${wamid} FAILED: ${updateData.errorMessage}`);
   }
 
+  // Only forward (sent → delivered → read): statuses can arrive, or be handled, out of order
+  const { messageLogWhere, chatMessageFilter } = require('../utils/deliveryStatus');
   const msgLog = await prisma.messageLog.findFirst({ where: { metaMessageId: wamid }, select: { phone: true } });
-  await prisma.messageLog.updateMany({ where: { metaMessageId: wamid }, data: updateData });
+  await prisma.messageLog.updateMany({ where: messageLogWhere(wamid, status), data: updateData });
 
   // Update Mongoose ChatMessage
   const ChatMessage = require('../models/mongo/ChatMessage');
   try {
     await ChatMessage.updateMany(
-      { metaMessageId: wamid },
+      chatMessageFilter(wamid, status),
       { $set: { status: updateData.status || status.toUpperCase() } }
     );
   } catch (e) {

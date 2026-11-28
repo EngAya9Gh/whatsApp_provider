@@ -10,6 +10,7 @@ const { withLock } = require('../../utils/keyLock');
 const metrics = require('../../services/metrics');
 const ChatThread = require('../../models/mongo/ChatThread');
 const ChatMessage = require('../../models/mongo/ChatMessage');
+const quickActions = require('./chat.quick');
 
 // The channel fields the conversation list shows (and uses to tell Meta from QR conversations)
 const CHANNEL_FIELDS = { id: true, phoneNumber: true, name: true, displayPhoneNumber: true, providerType: true };
@@ -49,6 +50,15 @@ function normalizeWhatsAppMessage(msg, channelId) {
     // A quick-reply button of a template (a campaign's buttons) was tapped
     out.type = 'INTERACTIVE';
     out.content = msg.button?.text || msg.button?.payload || '';
+  } else if (msg.type === 'location' && msg.location) {
+    // The customer shared a place (or their live location's first point)
+    try {
+      out.location = quickActions.place(msg.location);
+      out.type = 'LOCATION';
+      out.content = quickActions.locationText(out.location);
+    } catch {
+      out.content = '[Location]';
+    }
   } else {
     out.content = `[Unsupported message type: ${msg.type}]`;
   }
@@ -312,7 +322,8 @@ class ChatService {
   }
 
   async sendMessage(tenantId, threadId, payload) {
-    // payload: { content, type, hasMedia, mediaUrl, mediaMime }
+    // payload: { content, type, hasMedia, mediaUrl, mediaMime } — or a composer quick action (chat.quick):
+    // { interactive: { body, options | link }, location }
     const thread = await ChatThread.findOne({ _id: threadId, tenantId });
     if (!thread) throw new Error('Thread not found');
 
@@ -329,8 +340,12 @@ class ChatService {
       throw new Error('Monthly message limit reached.');
     }
 
+    // A question with buttons, a link button or a place (never a team note)
+    const quick = payload.isInternal ? null : quickActions.outboundShape(payload, capabilitiesOf(channel));
+
     // Determine type
-    const msgType = payload.type || 'text'; // text, image, document, audio, video
+    const msgType = quick ? quick.type : (payload.type || 'text'); // text, image, document, audio, video
+    const content = quick ? quick.content : (payload.content || '');
 
     // Instagram / Messenger / TikTok: replies only within the platform's window after the customer's last
     // message; a person may still reply on Instagram / Messenger for 7 days (Meta's Human Agent tag)
@@ -397,7 +412,9 @@ class ChatService {
         // Internal Note: Do not send to Meta, do not increment billing
         metaResponse = null;
       } else {
-        if (payload.hasMedia && payload.mediaUrl) {
+        if (quick) {
+          metaResponse = await quickActions.deliver(channelSender, channel, thread.contactPhone, quick, sendOpts);
+        } else if (payload.hasMedia && payload.mediaUrl) {
           metaResponse = await channelSender.sendMedia(
             channel,
             thread.contactPhone,
@@ -430,8 +447,10 @@ class ChatService {
         threadId: thread._id,
         direction: 'OUTBOUND',
         type: payload.isInternal ? 'INTERNAL_NOTE' : msgType.toUpperCase(),
-        content: payload.content || '',
-        hasMedia: payload.hasMedia || false,
+        content,
+        interactive: quick?.interactive,
+        location: quick?.location,
+        hasMedia: quick ? false : (payload.hasMedia || false),
         mediaUrl: payload.mediaUrl || null,
         mediaMime: payload.mediaMime || null,
         status: payload.isInternal ? 'READ' : 'SENT', // Internal notes are instantly "READ"
@@ -471,9 +490,11 @@ class ChatService {
         threadId: thread._id,
         direction: 'OUTBOUND',
         type: msgType.toUpperCase(),
-        content: payload.content || '',
-        hasMedia: payload.hasMedia || false,
-        mediaUrl: payload.mediaUrl || null,
+        content,
+        interactive: quick?.interactive,
+        location: quick?.location,
+        hasMedia: quick ? false : (payload.hasMedia || false),
+        mediaUrl: quick ? null : (payload.mediaUrl || null),
         status: 'FAILED',
         ticketId: payload.ticketId || (activeTicket ? activeTicket.id : null)
       });
@@ -648,6 +669,7 @@ class ChatService {
         hasMedia,
         mediaUrl,
         mediaMime,
+        location: message.location || undefined,
         metaMessageId,
         status: 'DELIVERED',
         ticketId: ticketId

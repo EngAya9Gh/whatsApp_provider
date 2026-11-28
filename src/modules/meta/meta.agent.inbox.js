@@ -88,10 +88,12 @@ async function recordStandby(channel, sb) {
     socketService.emitToTenant(channel.tenantId, 'thread_updated', { id: thread._id.toString(), metaAi: { ...(thread.metaAi || {}), lastAt: when } });
   }
 
-  // Delivery of the agent's replies
+  // Delivery of the agent's replies (only forward: statuses can arrive out of order)
+  const { chatMessageFilter } = require('../../utils/deliveryStatus');
   for (const s of sb.statuses || []) {
     if (!s.id || !s.status) continue;
-    await ChatMessage.updateMany({ metaMessageId: s.id }, { $set: { status: String(s.status).toUpperCase() } });
+    const status = String(s.status).toLowerCase();
+    await ChatMessage.updateMany(chatMessageFilter(s.id, status), { $set: { status: status.toUpperCase() } });
   }
 }
 

@@ -11,6 +11,16 @@ const ChatSettingsSchema = new mongoose.Schema({
     channelIds: { type: [String], default: [] },
     // Put new conversations into the first MAIN stage automatically
     autoAssignEntry: { type: Boolean, default: true }
+  },
+  // The business's places (branches, office) the team sends from the Live Chat quick actions
+  places: {
+    type: [{
+      name: { type: String, required: true },
+      address: { type: String, default: null },
+      latitude: { type: Number, required: true },
+      longitude: { type: Number, required: true }
+    }],
+    default: []
   }
 }, {
   timestamps: true,

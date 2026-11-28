@@ -368,6 +368,7 @@ const usage = ref(null)
 const FEATURE_NAMES = {
   agent_reply: ['ردود الموظف الذكي', 'AI agent replies'],
   suggest_reply: ['اقتراح الرد', 'Suggested replies'],
+  rewrite_reply: ['ترجمة وتحسين الردود', 'Reply translation & polish'],
   chat_summary: ['ملخص المحادثة', 'Chat summaries'],
   ticket_summary: ['ملخص التذكرة', 'Ticket summaries'],
   stage_suggestion: ['اقتراح المرحلة', 'Stage suggestions'],
