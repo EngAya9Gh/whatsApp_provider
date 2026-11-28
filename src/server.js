@@ -62,6 +62,8 @@ const startServer = async () => {
       // Old rows out once a day; platform checks every minute (services/alertScheduler.js)
       require('./services/retentionScheduler').start();
       require('./services/alertScheduler').start();
+      // Unpaid payment links whose gateway notification never came
+      require('./services/paymentScheduler').start();
       // Meta campaigns go out in waves per WhatsApp number
       require('./modules/campaign/campaign.dispatcher').start();
     }
@@ -88,6 +90,7 @@ const shutdown = () => {
     require('./services/channelBillingScheduler').stop();
     require('./services/retentionScheduler').stop();
     require('./services/alertScheduler').stop();
+    require('./services/paymentScheduler').stop();
     if (runsBackground) require('./modules/campaign/campaign.dispatcher').stop();
   } catch (e) {}
 

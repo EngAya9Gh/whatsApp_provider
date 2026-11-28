@@ -76,6 +76,11 @@
           <span class="nav-text">{{ isAr ? 'الوسوم ومراحل العميل' : 'Tags & Stages' }}</span>
         </router-link>
 
+        <router-link v-if="!isSubUser || subUserPerms?.can_manage_settings" to="/payments" class="nav-item" active-class="active">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
+          <span class="nav-text">{{ isAr ? 'المدفوعات' : 'Payments' }}</span>
+        </router-link>
+
         <router-link v-if="!isSubUser || subUserPerms?.can_view_live_chat" to="/quick-replies" class="nav-item" active-class="active">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
           <span class="nav-text">{{ isAr ? 'الردود السريعة' : 'Quick Replies' }}</span>

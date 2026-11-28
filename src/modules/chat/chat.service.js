@@ -321,9 +321,11 @@ class ChatService {
     };
   }
 
-  async sendMessage(tenantId, threadId, payload) {
+  async sendMessage(tenantId, threadId, payload, extra = {}) {
     // payload: { content, type, hasMedia, mediaUrl, mediaMime } — or a composer quick action (chat.quick):
     // { interactive: { body, options | link }, location }
+    // extra: set by the server only, never from the request body — { payment } for a payment link
+    // (payments/payment.service), kept on the message so the chat shows the link's status
     const thread = await ChatThread.findOne({ _id: threadId, tenantId });
     if (!thread) throw new Error('Thread not found');
 
@@ -450,6 +452,7 @@ class ChatService {
         content,
         interactive: quick?.interactive,
         location: quick?.location,
+        payment: extra.payment || undefined,
         hasMedia: quick ? false : (payload.hasMedia || false),
         mediaUrl: payload.mediaUrl || null,
         mediaMime: payload.mediaMime || null,

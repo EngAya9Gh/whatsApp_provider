@@ -1,6 +1,7 @@
 <template>
   <FeatureLock feature="LIVE_CHAT" requiredPlan="STARTER">
-    <div class="live-chat-container">
+    <!-- Phones show the list or one conversation (has-thread), never both -->
+    <div class="live-chat-container" :class="{ 'has-thread': !!selectedThread }">
       <!-- Threads Sidebar -->
       <div class="threads-sidebar">
         <div class="sidebar-header">
@@ -93,6 +94,9 @@
       <div class="chat-main" v-if="selectedThread">
         <div class="chat-header">
           <div class="chat-header-info">
+            <button type="button" class="chat-back" @click="closeThread" :title="isAr ? 'رجوع للمحادثات' : 'Back to conversations'">
+              <i class="fas" :class="isAr ? 'fa-arrow-right' : 'fa-arrow-left'"></i>
+            </button>
             <div class="thread-avatar">
               <i class="fas fa-user-circle"></i>
             </div>
@@ -287,11 +291,33 @@
                 <span class="msg-place-text"><b>{{ msg.location.name || (isAr ? 'موقع' : 'Location') }}</b><small v-if="msg.location.address">{{ msg.location.address }}</small><small class="msg-place-open">{{ isAr ? 'فتح في الخريطة' : 'Open in Maps' }}</small></span>
               </a>
 
+              <!-- A payment link (⚡): its status follows the gateway (payment_updated) -->
+              <div v-if="msg.payment" class="msg-pay" :class="`is-${msg.payment.status}`">
+                <div class="msg-pay-top">
+                  <span class="msg-pay-amount" :dir="isAr ? 'rtl' : 'ltr'">{{ payMoney(msg.payment) }}</span>
+                  <span class="msg-pay-status"><i :class="payState(msg.payment).icon"></i> {{ payState(msg.payment).label }}</span>
+                </div>
+                <div class="msg-pay-what" dir="auto">{{ msg.payment.description }}</div>
+                <div class="msg-pay-meta">
+                  <template v-if="msg.payment.status === 'paid' && msg.payment.paidAt">{{ isAr ? 'دُفع' : 'Paid' }} {{ payWhen(msg.payment.paidAt) }}</template>
+                  <template v-else-if="payOpen(msg.payment)">{{ isAr ? 'صالح حتى' : 'Valid until' }} {{ payWhen(msg.payment.expiresAt) }}</template>
+                  · {{ msg.payment.provider === 'tap' ? 'Tap' : 'Moyasar' }}<template v-if="!msg.payment.live"> · {{ isAr ? 'تجريبي' : 'test' }}</template>
+                </div>
+                <div class="msg-pay-actions">
+                  <button v-if="payOpen(msg.payment)" type="button" :disabled="msg.payBusy" @click="checkPayment(msg)">
+                    <i class="fas" :class="msg.payBusy === 'check' ? 'fa-spinner fa-spin' : 'fa-rotate'"></i> {{ isAr ? 'تحقق' : 'Check' }}
+                  </button>
+                  <a v-if="msg.interactive?.link?.url" :href="msg.interactive.link.url" target="_blank" rel="noopener"><i class="fas fa-arrow-up-right-from-square"></i> {{ isAr ? 'صفحة الدفع' : 'Payment page' }}</a>
+                  <button v-if="payOpen(msg.payment) && msg.interactive?.link?.url" type="button" @click="copyPaymentLink(msg)"><i class="far fa-copy"></i> {{ msg.payCopied ? (isAr ? 'نُسخ' : 'Copied') : (isAr ? 'نسخ' : 'Copy') }}</button>
+                  <button v-if="payOpen(msg.payment)" type="button" class="danger" :disabled="msg.payBusy" @click="cancelPayment(msg)"><i class="fas fa-ban"></i> {{ isAr ? 'إلغاء' : 'Cancel' }}</button>
+                </div>
+              </div>
+
               <!-- Text Content (buttons and places show their own text) -->
-              <p v-if="msg.interactive?.body && msg.direction === 'OUTBOUND'" dir="auto" class="msg-lines">{{ msg.interactive.body }}</p>
-              <p v-else-if="msg.content && !(msg.type === 'LOCATION' && msg.location)" dir="auto" :class="{ 'internal-note-text': msg.isInternal || msg.type === 'INTERNAL_NOTE' }">{{ msg.content }}</p>
+              <p v-if="msg.interactive?.body && msg.direction === 'OUTBOUND' && !msg.payment" dir="auto" class="msg-lines">{{ msg.interactive.body }}</p>
+              <p v-else-if="msg.content && !msg.payment && !(msg.type === 'LOCATION' && msg.location)" dir="auto" :class="{ 'internal-note-text': msg.isInternal || msg.type === 'INTERNAL_NOTE', 'msg-lines': msg.source === 'PAYMENT' }">{{ msg.content }}</p>
               <!-- The buttons the customer sees under the message -->
-              <div v-if="msg.direction === 'OUTBOUND' && (msg.interactive?.options?.length || msg.interactive?.link)" class="msg-buttons">
+              <div v-if="msg.direction === 'OUTBOUND' && !msg.payment && (msg.interactive?.options?.length || msg.interactive?.link)" class="msg-buttons">
                 <a v-if="msg.interactive.link" :href="msg.interactive.link.url" target="_blank" rel="noopener" class="msg-button" :title="msg.interactive.link.url">
                   <i class="fas fa-arrow-up-right-from-square"></i> {{ msg.interactive.link.text }}
                 </a>
@@ -520,6 +546,7 @@
               :can-manage-places="canManageLabels"
               :send="sendQuick"
               @rewrite="rewriteReply"
+              @sent="onQuickSent"
             />
             <button 
               type="button" 
@@ -801,12 +828,44 @@ const router = useRouter()
 
 // A website visitor who continued on WhatsApp: jump to that conversation
 const openWhatsAppThread = (id) => router.replace({ path: '/live-chat', query: { thread: id } })
-watch(() => route.query.thread, (id, before) => { if (id && id !== before) openThreadFromLink() })
+watch(() => route.query.thread, (id, before) => {
+  if (id && id !== before) openThreadFromLink()
+  // The phone's back button after opening a conversation there (selectThread adds it to the history)
+  else if (!id && before && selectedThread.value?.id === before) {
+    threadInHistory = false
+    deselectThread()
+  }
+})
+
+// Phones show one pane: opening a conversation adds a history entry, so the phone's back button
+// (or the arrow in the chat header) returns to the list instead of leaving Live Chat
+const phoneQuery = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(max-width: 768px)') : null
+let threadInHistory = false
+const deselectThread = () => {
+  selectedThread.value = null
+  messages.value = []
+  activeTicket.value = null
+  aiSuggestion.value = null
+  aiSummary.value = null
+  closeReplyDraft()
+}
+const closeThread = () => {
+  if (threadInHistory) {
+    threadInHistory = false
+    router.back() // the watcher above closes it
+    return
+  }
+  deselectThread()
+  if (route.query.thread) {
+    const { thread, ...rest } = route.query
+    router.replace({ path: '/live-chat', query: rest })
+  }
+}
 
 // Opening a conversation shared from team chat (/live-chat?thread=<id>)
 const openThreadFromLink = async () => {
   const id = route.query.thread
-  if (!id) return
+  if (!id || selectedThread.value?.id === id) return
   let thread = threads.value.find(t => t.id === id)
   if (!thread) {
     try {
@@ -1037,8 +1096,7 @@ const deleteThread = async () => {
   try {
     await axios.delete(`/api/v1/chat/threads/${thread.id}`)
     threads.value = threads.value.filter(t => t.id !== thread.id)
-    selectedThread.value = null
-    messages.value = []
+    closeThread()
   } catch (err) {
     Swal.fire({ icon: 'error', title: isAr.value ? 'تعذّر الحذف' : 'Could not delete', text: err.response?.data?.message || err.message, confirmButtonColor: '#FF6600' })
   }
@@ -1306,8 +1364,90 @@ const fetchActiveTicket = async (threadId) => {
   }
 }
 
+// ─── Payment links (⚡): the card in the chat ─────────────────────
+const PAY_SYMBOL_AR = { SAR: 'ر.س', AED: 'د.إ', KWD: 'د.ك', BHD: 'د.ب', QAR: 'ر.ق', OMR: 'ر.ع', JOD: 'د.أ', EGP: 'ج.م' }
+const payMoney = (p) => {
+  const d = { KWD: 3, BHD: 3, OMR: 3, JOD: 3 }[p.currency] ?? 2
+  const n = Number(p.amount).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })
+  return isAr.value && PAY_SYMBOL_AR[p.currency] ? `${n} ${PAY_SYMBOL_AR[p.currency]}` : `${p.currency} ${n}`
+}
+const payWhen = (d) => new Intl.DateTimeFormat(isAr.value ? 'ar-u-ca-gregory-nu-latn' : 'en-US', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }).format(new Date(d))
+const payOpen = (p) => ['pending', 'failed'].includes(p.status) && new Date(p.expiresAt) > new Date(nowTick.value)
+const payState = (p) => {
+  if (p.status === 'paid') return { icon: 'fas fa-circle-check', label: isAr.value ? 'مدفوع' : 'Paid' }
+  if (p.status === 'refunded') return { icon: 'fas fa-rotate-left', label: isAr.value ? 'مسترد' : 'Refunded' }
+  if (p.status === 'canceled') return { icon: 'fas fa-ban', label: isAr.value ? 'ملغى' : 'Canceled' }
+  if (p.status === 'expired' || !payOpen(p)) return { icon: 'fas fa-hourglass-end', label: isAr.value ? 'منتهي' : 'Expired' }
+  if (p.status === 'failed') return { icon: 'fas fa-triangle-exclamation', label: isAr.value ? 'فشلت محاولة' : 'Attempt failed' }
+  return { icon: 'fas fa-clock', label: isAr.value ? 'بانتظار الدفع' : 'Awaiting payment' }
+}
+const applyPayment = (msg, link) => {
+  msg.payment = { ...msg.payment, status: link.status, paidAt: link.paidAt || null }
+}
+const paymentError = (err) => {
+  const code = err.response?.data?.error?.code
+  if (code === 'PAYMENT_KEY_INVALID' || code === 'PAYMENTS_RECONNECT') return isAr.value ? 'بوابة الدفع رفضت المفتاح المحفوظ. لازم مدير الحساب يربطها من جديد من صفحة المدفوعات.' : 'The gateway refused the saved key. An account manager needs to connect it again on the Payments page.'
+  if (code === 'PAYMENTS_NOT_CONNECTED') return isAr.value ? 'البوابة اللي أنشأت هالرابط مش مربوطة هلق.' : 'The gateway that created this link is not connected now.'
+  return err.response?.data?.error?.message || err.message
+}
+const checkPayment = async (msg) => {
+  msg.payBusy = 'check'
+  try {
+    const link = (await axios.post(`/api/v1/chat/threads/${selectedThread.value.id}/payment-links/${msg.payment.linkId}/refresh`)).data.data
+    const before = msg.payment.status
+    applyPayment(msg, link)
+    if (link.status === before) {
+      Swal.fire({ toast: true, position: 'top-end', showConfirmButton: false, timer: 2200, icon: 'info', title: isAr.value ? 'لسا ما انْدفع' : 'Not paid yet' })
+    }
+  } catch (err) {
+    Swal.fire({ icon: 'error', title: isAr.value ? 'تعذّر التحقق' : 'Could not check', text: paymentError(err), confirmButtonColor: '#FF6600' })
+  } finally {
+    msg.payBusy = null
+  }
+}
+const cancelPayment = async (msg) => {
+  const ok = await Swal.fire({
+    icon: 'warning',
+    title: isAr.value ? 'إلغاء رابط الدفع؟' : 'Cancel this payment link?',
+    text: isAr.value ? 'ما رح يقدر العميل يدفع عليه بعد هيك.' : 'The customer will not be able to pay with it anymore.',
+    showCancelButton: true,
+    confirmButtonText: isAr.value ? 'نعم، ألغِه' : 'Yes, cancel it',
+    cancelButtonText: isAr.value ? 'رجوع' : 'Back',
+    confirmButtonColor: '#DC2626'
+  })
+  if (!ok.isConfirmed) return
+  msg.payBusy = 'cancel'
+  try {
+    applyPayment(msg, (await axios.post(`/api/v1/chat/threads/${selectedThread.value.id}/payment-links/${msg.payment.linkId}/cancel`)).data.data)
+  } catch (err) {
+    Swal.fire({ icon: 'error', title: isAr.value ? 'تعذّر الإلغاء' : 'Could not cancel', text: paymentError(err), confirmButtonColor: '#FF6600' })
+  } finally {
+    msg.payBusy = null
+  }
+}
+const copyPaymentLink = async (msg) => {
+  try {
+    await navigator.clipboard.writeText(msg.interactive.link.url)
+    msg.payCopied = true
+    setTimeout(() => { msg.payCopied = false }, 1500)
+  } catch { /* nothing to do */ }
+}
+/** A message ⚡ sent itself (payment link): shown now, unless the live event already added it */
+const onQuickSent = (msg) => {
+  if (!msg || selectedThread.value?.id !== String(msg.threadId)) return
+  const id = msg.id || String(msg._id)
+  if (!messages.value.some(m => m.id === id)) {
+    messages.value.push({ ...msg, id })
+    scrollToBottom()
+  }
+}
+
 const selectThread = async (thread) => {
   selectedThread.value = thread
+  if (phoneQuery?.matches && route.query.thread !== thread.id) {
+    threadInHistory = true
+    router.push({ path: '/live-chat', query: { ...route.query, thread: thread.id } })
+  }
   aiSuggestion.value = null
   aiSummary.value = null
   closeReplyDraft() // a draft belongs to the conversation it was written for
@@ -1813,6 +1953,13 @@ onMounted(() => {
       if (isScopedViewer) fetchThreads()
       else threads.value.unshift(updatedThread)
     }
+  })
+
+  // A payment link was paid, expired or canceled (payments/payment.service)
+  socket.value.on('payment_updated', (data) => {
+    if (!selectedThread.value || data.threadId !== selectedThread.value.id) return
+    const msg = messages.value.find(m => m.payment && (m.id === data.messageId || m.payment.linkId === data.linkId))
+    if (msg) applyPayment(msg, data)
   })
 
   socket.value.on('stages_updated', () => {
@@ -3152,5 +3299,112 @@ a.msg-button:hover { background: #fff; }
   font-size: 0.8rem;
   font-weight: 800;
   white-space: nowrap;
+}
+
+/* ═══ PAYMENT LINK CARD ═══ */
+.msg-pay { min-width: 220px; margin: 2px 0 4px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.75); border: 1px solid rgba(15,23,42,0.08); border-inline-start: 4px solid #6366f1; }
+.msg-pay.is-paid { border-inline-start-color: #16a34a; background: #f0fdf4; }
+.msg-pay.is-expired, .msg-pay.is-canceled { border-inline-start-color: #94a3b8; opacity: .85; }
+.msg-pay.is-refunded { border-inline-start-color: #f59e0b; }
+.msg-pay-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.msg-pay-amount { font-size: 1.25rem; font-weight: 800; color: #0f172a; }
+.msg-pay-status { font-size: .72rem; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: #eef2ff; color: #4338ca; white-space: nowrap; }
+.is-paid .msg-pay-status { background: #dcfce7; color: #15803d; }
+.is-expired .msg-pay-status, .is-canceled .msg-pay-status { background: #f1f5f9; color: #64748b; }
+.is-refunded .msg-pay-status, .is-failed .msg-pay-status { background: #fef3c7; color: #b45309; }
+.msg-pay-what { margin-top: 4px; font-size: .88rem; color: #334155; overflow-wrap: anywhere; }
+.msg-pay-meta { margin-top: 2px; font-size: .72rem; color: #64748b; }
+.msg-pay-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.msg-pay-actions button, .msg-pay-actions a { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #e2e8f0; background: #fff; color: #334155; border-radius: 8px; padding: 4px 9px; font-size: .72rem; font-weight: 700; cursor: pointer; text-decoration: none; }
+.msg-pay-actions button:disabled { opacity: .6; cursor: default; }
+.msg-pay-actions .danger { color: #b91c1c; }
+
+/* ═══ TABLETS & PHONES ═══ */
+.chat-back { display: none; }
+
+/* A narrow conversation (phone, tablet, small window): typing row first (field + send), the tools below it */
+@container (max-width: 680px) {
+  .chat-form { flex-wrap: wrap; gap: 2px 4px; align-items: center; }
+  .chat-form .msg-input { order: -2; flex: 1 1 calc(100% - 54px); min-width: 0; padding: 10px 14px; }
+  .chat-form .btn-send { order: -1; width: 44px; height: 44px; flex-shrink: 0; }
+  .chat-form .btn-attach { padding: 8px 9px; font-size: 1.1rem; }
+}
+
+/* The app shows its own top bar (65px) below 1024px: Live Chat fills the rest of the screen edge to edge */
+@media (max-width: 1024px) {
+  .live-chat-container {
+    height: calc(100dvh - 65px);
+    margin: -1.5rem;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+  }
+  .threads-sidebar { width: 290px; flex-shrink: 0; }
+}
+
+/* Phones: the list or one conversation */
+@media (max-width: 768px) {
+  .threads-sidebar { width: 100%; border: none; }
+  .has-thread .threads-sidebar { display: none; }
+  .live-chat-container:not(.has-thread) .chat-main { display: none; }
+
+  .sidebar-header { padding: 12px 14px; }
+  .sidebar-header h2 { font-size: 1.05rem; margin-bottom: 10px; }
+  .search-box input, .channel-select { font-size: 16px; } /* below 16px iPhones zoom into the field */
+  .thread-item { padding: 12px 14px; gap: 12px; }
+  .thread-item.active { border-left: none; }
+
+  .chat-back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+    border: none;
+    border-radius: 10px;
+    background: #f1f5f9;
+    color: #0f172a;
+    font-size: 1rem;
+    cursor: pointer;
+  }
+  .chat-header { padding: 8px 10px; gap: 8px; }
+  .chat-header-info { gap: 8px; flex: 1 1 auto; }
+  .chat-header-info .thread-avatar { display: none; }
+  .chat-header-info h3 { font-size: 1rem; margin-bottom: 2px; overflow-wrap: normal; }
+  .contact-phone { font-size: 0.8rem; }
+  .wa-jump, .web-page { font-size: 0.75rem; }
+  /* The actions get their own row that scrolls sideways instead of piling up */
+  .chat-header-actions {
+    width: 100%;
+    margin-inline-start: 0;
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .chat-header-actions::-webkit-scrollbar { display: none; }
+  .chat-header-actions > * { flex-shrink: 0; }
+
+  .chat-labels-bar { padding: 6px 10px; }
+  .ai-card { margin-inline: 8px; }
+
+  .chat-messages { padding: 12px 10px; }
+  .message-bubble { max-width: 86%; }
+  .message-bubble.internal-note { max-width: 92%; }
+
+  .chat-input-area { padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
+  .chat-input-area.internal-mode { transform: none; }
+  .window-banner { padding: 8px 10px; gap: 8px; font-size: 0.8rem; }
+  .internal-mode-banner { padding: 8px 10px; }
+  .reply-draft { padding: 10px 12px; }
+
+  .chat-form .msg-input { font-size: 16px; } /* below 16px iPhones zoom into the field */
+  .emoji-wrapper { display: none; } /* phones have their own emoji keyboard */
+  .quick-replies-popup { left: 8px; right: 8px; width: auto; }
+
+  .modal-overlay { padding: 0.5rem; }
+  .modal-box { border-radius: 18px; max-height: 92dvh; }
 }
 </style>

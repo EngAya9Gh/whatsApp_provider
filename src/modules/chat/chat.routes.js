@@ -74,6 +74,16 @@ router.post('/places/resolve', handle(req => chatActions.resolvePlace(req.body?.
 router.post('/places', requirePermission('can_manage_settings'), handle(req => chatActions.addPlace(req.tenant.id, req.body)));
 router.delete('/places/:placeId', requirePermission('can_manage_settings'), handle(req => chatActions.removePlace(req.tenant.id, req.params.placeId)));
 
+// Payment links (payments/payment.service): created at the business's gateway and sent in the conversation
+const payments = require('../payments/payment.service');
+router.post('/threads/:threadId/payment-links', handle(req => payments.createLink(req.tenant.id, req.params.threadId, req.body || {}, {
+  key: memberKey(req),
+  senderId: req.subUser ? req.subUser.id : null,
+  name: req.subUser?.name || null
+})));
+router.post('/threads/:threadId/payment-links/:linkId/refresh', handle(req => payments.refresh(req.tenant.id, req.params.linkId, req.params.threadId)));
+router.post('/threads/:threadId/payment-links/:linkId/cancel', handle(req => payments.cancel(req.tenant.id, req.params.linkId, req.params.threadId)));
+
 // Conversation tags & stage
 router.put('/threads/:threadId/tags', chatTagController.setThreadTags.bind(chatTagController));
 

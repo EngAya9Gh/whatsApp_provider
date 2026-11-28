@@ -26,6 +26,7 @@ const start = async () => {
     require('./services/channelBillingScheduler').start();
     require('./services/retentionScheduler').start();
     require('./services/alertScheduler').start();
+    require('./services/paymentScheduler').start();
     require('./modules/campaign/campaign.dispatcher').start();
     logger.info('[Worker] Running: Meta webhooks, Meta campaigns (in waves), ticket auto-close, campaign refunds');
   } catch (error) {
@@ -42,6 +43,7 @@ const shutdown = async () => {
     require('./services/channelBillingScheduler').stop();
     require('./services/retentionScheduler').stop();
     require('./services/alertScheduler').stop();
+    require('./services/paymentScheduler').stop();
     await require('./modules/campaign/campaign.dispatcher').stop();
     await Promise.all(workers.map(w => w.close()));
     await redisClient.quit();

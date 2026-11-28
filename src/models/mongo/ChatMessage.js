@@ -29,6 +29,9 @@ const ChatMessageSchema = new mongoose.Schema({
   interactive: { type: mongoose.Schema.Types.Mixed, default: undefined },
   // A place sent or received (type LOCATION): { latitude, longitude, name, address }
   location: { type: mongoose.Schema.Types.Mixed, default: undefined },
+  // A payment link sent from Live Chat (payments/payment.service): { linkId, provider, live, amount, currency,
+  // description, status, expiresAt, paidAt }; status follows the link (pending → paid…)
+  payment: { type: mongoose.Schema.Types.Mixed, default: undefined },
   // Internal notes: team members mentioned with @ (member keys: 'owner' or sub-user id)
   mentions: { type: [String], default: [] }
 }, {

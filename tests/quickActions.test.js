@@ -58,6 +58,7 @@ inject(fromRoot('src/models/mongo/MemberIntegration'), {
 });
 let settings = null;
 inject(fromRoot('src/models/mongo/ChatSettings'), { findOne: () => lean(() => settings) });
+inject(fromRoot('src/models/mongo/PaymentGateway'), { findOne: () => lean(null) }); // no payment gateway connected
 
 inject('@prisma/client', {
   PrismaClient: class {
@@ -297,6 +298,7 @@ test('meeting links: an instant room, the member\'s own room, and the time check
   await actions.saveMeetingLink('T', 'u1', 'https://zoom.us/j/123456789');
   assert.strictEqual((await actions.createMeeting('T', 'u1', { provider: 'personal' })).url, 'https://zoom.us/j/123456789');
   assert.strictEqual((await actions.config('T', 'u1')).meetingLink, 'https://zoom.us/j/123456789');
+  assert.deepStrictEqual((await actions.config('T', 'u1')).payments, { connected: false }, 'the composer knows no gateway is connected');
 
   await assert.rejects(actions.createMeeting('T', 'u1', { provider: 'instant', start: '2020-01-01T00:00:00Z' }), (e) => /passed/.test(e.message));
   await assert.rejects(actions.createMeeting('T', 'u1', { provider: 'zoom' }), (e) => e.status === 400);

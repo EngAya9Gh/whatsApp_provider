@@ -1,5 +1,6 @@
 <!--
   The ⚡ quick actions of the Live Chat composer. Beyond text, a team member sends the customer:
+    • a payment link from the business's own gateway (Moyasar / Tap): the chat shows when it is paid
     • a meeting link (Google Meet from their Google Calendar, their own fixed room, or a free instant room)
     • a question with buttons, a link with a button, or one of the business's places (a map pin on WhatsApp)
     • their typed reply translated into the customer's language, or polished (AI; the parent shows the result)
@@ -38,8 +39,16 @@
             <button type="button" class="qa-x" @click="closeModal"><i class="fas fa-times"></i></button>
           </div>
 
+          <!-- Payment link sent -->
+          <div v-if="paymentDone" class="qm-body qm-done">
+            <div class="qm-done-ic"><i class="fas fa-check"></i></div>
+            <b>{{ isAr ? 'وصل رابط الدفع للعميل' : 'The payment link was sent' }}</b>
+            <p class="qm-hint">{{ isAr ? 'أول ما يدفع، بتتحول البطاقة بالمحادثة لـ «مدفوع ✅» وبتنضاف ملاحظة للفريق.' : 'As soon as they pay, the card in the chat turns "Paid ✅" and the team gets a note.' }}</p>
+            <button type="button" class="qm-ghost" @click="copy(paymentDone.url)"><i class="far fa-copy"></i> {{ copied ? (isAr ? 'نُسخ' : 'Copied') : (isAr ? 'انسخ الرابط' : 'Copy the link') }}</button>
+          </div>
+
           <!-- Sent: links for the team member too -->
-          <div v-if="meetingDone" class="qm-body qm-done">
+          <div v-else-if="meetingDone" class="qm-body qm-done">
             <div class="qm-done-ic"><i class="fas fa-check"></i></div>
             <b>{{ isAr ? 'وصل رابط الاجتماع للعميل' : 'The meeting link was sent' }}</b>
             <a :href="meetingDone.url" target="_blank" rel="noopener" class="qm-primary"><i class="fas fa-video"></i> {{ isAr ? 'افتح الاجتماع' : 'Open the meeting' }}</a>
@@ -48,8 +57,41 @@
           </div>
 
           <div v-else class="qm-body">
+            <!-- ── Payment link ── -->
+            <template v-if="modal === 'payment'">
+              <div v-if="!payments.connected" class="qm-connect">
+                <i class="fas fa-building-columns"></i>
+                <b>{{ isAr ? 'اربط بوابة الدفع أولاً' : 'Connect a payment gateway first' }}</b>
+                <p>{{ isAr ? 'اربط حساب نشاطك على Moyasar أو Tap مرة وحدة، وبعدها أي موظف بيبعت رابط دفع من المحادثة. المبلغ بيروح مباشرة لحسابك.' : 'Connect your business\'s Moyasar or Tap account once; then anyone on the team can send a payment link from the chat. The money goes straight to your account.' }}</p>
+                <router-link v-if="canManagePlaces" to="/payments" class="qm-primary" @click="closeModal"><i class="fas fa-plug"></i> {{ isAr ? 'اربطها من صفحة المدفوعات' : 'Connect it on the Payments page' }}</router-link>
+                <p v-else class="qm-hint">{{ isAr ? 'اطلب من مدير الحساب يربطها من صفحة «المدفوعات».' : 'Ask an account manager to connect it on the Payments page.' }}</p>
+              </div>
+              <template v-else>
+                <label class="qm-label">{{ isAr ? 'المبلغ' : 'Amount' }}</label>
+                <div class="qm-amount" dir="ltr">
+                  <input ref="amountInput" v-model="pay.amount" inputmode="decimal" autocomplete="off" class="qm-input" placeholder="0.00" @input="pay.amount = asciiDigits(pay.amount)" />
+                  <span>{{ payments.currency }}</span>
+                </div>
+                <label class="qm-label">{{ isAr ? 'مقابل شو؟' : 'What is it for?' }}</label>
+                <input v-model="pay.description" maxlength="200" class="qm-input" dir="auto" :placeholder="isAr ? 'مثال: عباية سوداء مقاس 54 + توصيل' : 'e.g. Black abaya size 54 + delivery'" />
+                <label class="qm-label">{{ isAr ? 'صالح لمدة' : 'Valid for' }}</label>
+                <div class="qm-chips">
+                  <button v-for="h in PAY_HOURS" :key="h.hours" type="button" :class="{ on: pay.hours === h.hours }" @click="pay.hours = h.hours">{{ isAr ? h.ar : h.en }}</button>
+                </div>
+                <div class="qm-label-row">
+                  <label class="qm-label">{{ isAr ? 'لغة الرسالة' : 'Message language' }}</label>
+                  <div class="qm-lang">
+                    <button type="button" :class="{ on: pay.lang === 'ar' }" @click="pay.lang = 'ar'">عربي</button>
+                    <button type="button" :class="{ on: pay.lang === 'en' }" @click="pay.lang = 'en'">English</button>
+                  </div>
+                </div>
+                <input v-model="pay.note" maxlength="300" class="qm-input" dir="auto" :placeholder="isAr ? 'ملاحظة للعميل (اختياري)، مثال: التوصيل خلال يومين' : 'Note for the customer (optional), e.g. delivery in 2 days'" />
+                <p v-if="!payments.live" class="qm-hint warn"><i class="fas fa-flask"></i> {{ isAr ? 'وضع تجريبي: البوابة مربوطة بمفتاح sk_test، فالدفع على هالرابط مش حقيقي.' : 'Test mode: the gateway uses an sk_test key, so payments on this link are not real.' }}</p>
+              </template>
+            </template>
+
             <!-- ── Meeting ── -->
-            <template v-if="modal === 'meeting'">
+            <template v-else-if="modal === 'meeting'">
               <label class="qm-label">{{ isAr ? 'متى؟' : 'When?' }}</label>
               <div class="qm-chips">
                 <button v-for="w in WHEN" :key="w.key" type="button" :class="{ on: meeting.when === w.key }" @click="setWhen(w.key)">{{ isAr ? w.ar : w.en }}</button>
@@ -190,8 +232,8 @@
           </div>
 
           <div class="qm-actions">
-            <template v-if="meetingDone">
-              <button type="button" class="qm-send" @click="closeModal">{{ isAr ? 'تم' : 'Done' }}</button>
+            <template v-if="meetingDone || paymentDone || (modal === 'payment' && !payments.connected)">
+              <button type="button" class="qm-send" @click="closeModal">{{ meetingDone || paymentDone ? (isAr ? 'تم' : 'Done') : (isAr ? 'إغلاق' : 'Close') }}</button>
             </template>
             <template v-else>
               <button type="button" class="qm-cancel" @click="closeModal">{{ isAr ? 'إلغاء' : 'Cancel' }}</button>
@@ -224,14 +266,16 @@ const props = defineProps({
   /** async (payload) → true when sent ({ interactive } | { location }) */
   send: { type: Function, required: true }
 })
-const emit = defineEmits(['rewrite'])
+// rewrite: translate / polish the draft (the parent shows it); sent: a message sent here directly (payment link)
+const emit = defineEmits(['rewrite', 'sent'])
 
 const root = ref(null)
 const open = ref(false)
 const modal = ref('')
 const busy = ref(false)
 const error = ref('')
-const config = ref({ timeZone: 'Asia/Riyadh', meetingLink: null, google: { available: false, connected: false, email: null }, places: [] })
+const config = ref({ timeZone: 'Asia/Riyadh', meetingLink: null, google: { available: false, connected: false, email: null }, places: [], payments: { connected: false } })
+const payments = computed(() => config.value.payments || { connected: false })
 const t = (ar, en) => (props.isAr ? ar : en)
 
 // How many buttons each channel draws before they become a list (server: channel.kinds)
@@ -240,9 +284,10 @@ const replyButtons = computed(() => REPLY_BUTTONS[props.kind] || 3)
 const maxChoices = computed(() => (props.kind === 'TIKTOK' ? 3 : 10))
 
 const actions = computed(() => [
+  { key: 'payment', icon: 'fas fa-credit-card', bg: '#e0e7ff', fg: '#4338ca', title: t('رابط دفع', 'Payment link'), sub: payments.value.connected ? t('مدى، Apple Pay، بطاقات', 'mada, Apple Pay, cards') : t('اربط Moyasar أو Tap', 'Connect Moyasar or Tap') },
   { key: 'meeting', icon: 'fas fa-video', bg: '#e0f2fe', fg: '#0369a1', title: t('رابط اجتماع', 'Meeting link'), sub: t('Google Meet أو Zoom أو رابط فوري', 'Google Meet, Zoom or an instant room') },
   { key: 'question', icon: 'fas fa-list-check', bg: '#fef3c7', fg: '#b45309', title: t('سؤال بأزرار', 'Question with buttons'), sub: t('العميل يرد بضغطة', 'The customer answers with a tap') },
-  { key: 'link', icon: 'fas fa-arrow-up-right-from-square', bg: '#ede9fe', fg: '#6d28d9', title: t('رابط بزر', 'Link button'), sub: t('صفحة دفع، منتج، نموذج', 'Payment page, product, form') },
+  { key: 'link', icon: 'fas fa-arrow-up-right-from-square', bg: '#ede9fe', fg: '#6d28d9', title: t('رابط بزر', 'Link button'), sub: t('منتج، نموذج، أي صفحة', 'Product, form, any page') },
   { key: 'location', icon: 'fas fa-location-dot', bg: '#dcfce7', fg: '#15803d', title: t('موقعنا', 'Our location'), sub: props.kind === 'META_CLOUD' ? t('دبوس على الخريطة', 'A pin on the map') : t('رابط Google Maps', 'A Google Maps link') },
   {
     key: 'translate', icon: 'fas fa-language', bg: '#fce7f3', fg: '#be185d', title: t('ترجم ردّي', 'Translate my reply'), sub: t('إلى لغة العميل', 'Into the customer\'s language'),
@@ -266,6 +311,8 @@ function pick(key) {
   if (key === 'translate' || key === 'polish') return emit('rewrite', key)
   error.value = ''
   meetingDone.value = null
+  paymentDone.value = null
+  if (key === 'payment') Object.assign(pay, { amount: '', description: '', hours: 72, lang: props.isAr ? 'ar' : 'en', note: '' })
   if (key === 'meeting') resetMeeting()
   if (key === 'question') Object.assign(question, { body: '', options: ['', ''], listLabel: '' })
   if (key === 'link') Object.assign(link, { body: '', url: '', text: t('فتح الرابط', 'Open the link') })
@@ -276,7 +323,45 @@ function pick(key) {
     if (key === 'location' && place.choice === 'new' && config.value.places[0]) place.choice = config.value.places[0].id
   })
 }
-const closeModal = () => { modal.value = ''; meetingDone.value = null }
+const closeModal = () => { modal.value = ''; meetingDone.value = null; paymentDone.value = null }
+
+// ─── Payment link (server: payments/payment.service builds the same message) ───
+const PAY_HOURS = [
+  { hours: 24, ar: '24 ساعة', en: '24 hours' },
+  { hours: 72, ar: '3 أيام', en: '3 days' },
+  { hours: 168, ar: 'أسبوع', en: '1 week' }
+]
+const pay = reactive({ amount: '', description: '', hours: 72, lang: 'ar', note: '' })
+const paymentDone = ref(null)
+const amountInput = ref(null)
+const DECIMALS = { KWD: 3, BHD: 3, OMR: 3, JOD: 3 }
+const SYMBOL_AR = { SAR: 'ر.س', AED: 'د.إ', KWD: 'د.ك', BHD: 'د.ب', QAR: 'ر.ق', OMR: 'ر.ع', JOD: 'د.أ', EGP: 'ج.م' }
+/** Arabic-Indic digits and separators typed on an Arabic keyboard → 250.5 */
+const asciiDigits = (v) => String(v).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[٫,،]/g, '.').replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1')
+const payAmount = computed(() => {
+  const n = Number(pay.amount)
+  const d = DECIMALS[payments.value.currency] ?? 2
+  return pay.amount !== '' && Number.isFinite(n) && n > 0 && Math.abs(n * 10 ** d - Math.round(n * 10 ** d)) < 1e-6 ? n : null
+})
+function payMoney(amount, lang) {
+  const cur = payments.value.currency || 'SAR'
+  const d = DECIMALS[cur] ?? 2
+  const n = Number(amount).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d })
+  return lang === 'ar' ? `${n} ${SYMBOL_AR[cur] || cur}` : `${cur} ${n}`
+}
+function paymentBody() {
+  const ar = pay.lang === 'ar'
+  const until = new Intl.DateTimeFormat(ar ? 'ar-u-ca-gregory-nu-latn' : 'en-US', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', timeZone: config.value.timeZone })
+    .format(new Date(Date.now() + pay.hours * 3600 * 1000))
+  const lines = [
+    ar ? '💳 طلب دفع' : '💳 Payment request',
+    pay.description.trim() || (ar ? '…' : '…'),
+    `${ar ? 'المبلغ' : 'Amount'}: ${payAmount.value ? payMoney(payAmount.value, pay.lang) : '…'}`
+  ]
+  if (pay.note.trim()) lines.push('', pay.note.trim())
+  lines.push('', ar ? `الرابط صالح حتى ${until}` : `Valid until ${until}`, ar ? 'ادفع بأمان من الزر أدناه 👇' : 'Pay securely with the button below 👇')
+  return lines.join('\n')
+}
 
 // ─── Meeting ─────────────────────────────────────────────────────
 const WHEN = [
@@ -427,6 +512,7 @@ const chosenPlace = computed(() => {
 
 // ─── Preview, checks, sending ────────────────────────────────────
 const preview = computed(() => {
+  if (modal.value === 'payment') return payments.value.connected ? { body: paymentBody(), buttons: [{ text: pay.lang === 'ar' ? 'ادفع الآن' : 'Pay now', icon: 'fas fa-arrow-up-right-from-square' }] } : null
   if (modal.value === 'meeting') return { body: meeting.body, buttons: [{ text: meeting.button || '…', icon: 'fas fa-arrow-up-right-from-square' }] }
   if (modal.value === 'question') {
     const opts = cleanOptions.value
@@ -445,6 +531,7 @@ const preview = computed(() => {
 })
 
 const ready = computed(() => {
+  if (modal.value === 'payment') return payments.value.connected && !!payAmount.value && !!pay.description.trim()
   if (modal.value === 'meeting') {
     if (!meeting.body.trim() || !meeting.button.trim()) return false
     if (meeting.when !== 'now' && Number.isNaN(new Date(meeting.at).getTime())) return false
@@ -458,6 +545,7 @@ const ready = computed(() => {
   return false
 })
 const submitLabel = computed(() => {
+  if (modal.value === 'payment') return t('إنشاء الرابط وإرسال', 'Create and send')
   if (modal.value === 'meeting') return meeting.provider === 'personal' ? t('إرسال الرابط', 'Send the link') : t('إنشاء الرابط وإرسال', 'Create and send')
   return t('إرسال', 'Send')
 })
@@ -470,7 +558,12 @@ function errorText(err, fallback) {
     GOOGLE_SCOPE_MISSING: t('لازم تسمح لوكيل بالوصول لتقويم Google. اربط من جديد وخلي خيار التقويم مفعّل.', 'Allow Wakeel to use your Google Calendar: connect again and keep the calendar option ticked.'),
     GOOGLE_MEET_PENDING: t('Google لسا عم يجهّز رابط Meet. جرّب بعد لحظات.', 'Google is still preparing the Meet link. Try again in a moment.'),
     NOT_CONFIGURED: t('ربط Google غير مفعّل على المنصة بعد.', 'Google is not enabled on the platform yet.'),
-    NO_MEETING_LINK: t('احفظ رابط غرفتك أولاً.', 'Save your room link first.')
+    NO_MEETING_LINK: t('احفظ رابط غرفتك أولاً.', 'Save your room link first.'),
+    PAYMENTS_NOT_CONNECTED: t('بوابة الدفع مش مربوطة. اربطها من صفحة المدفوعات.', 'No payment gateway is connected. Connect one on the Payments page.'),
+    PAYMENTS_RECONNECT: t('لازم مدير الحساب يربط بوابة الدفع من جديد من صفحة المدفوعات.', 'An account manager needs to connect the payment gateway again on the Payments page.'),
+    PAYMENT_KEY_INVALID: t('بوابة الدفع رفضت المفتاح المحفوظ. لازم مدير الحساب يربطها من جديد من صفحة المدفوعات.', 'The gateway refused the saved key. An account manager needs to connect it again on the Payments page.'),
+    PAYMENT_AMOUNT_TOO_SMALL: t('أقل مبلغ بتقبله البوابة هو 1.00.', 'The gateway accepts 1.00 and up.'),
+    PAYMENT_GATEWAY_DOWN: t('بوابة الدفع مش عم ترد هلق. جرّب بعد شوي.', 'The payment gateway is not answering right now. Try again shortly.')
   }
   return known[code] || fallback || err?.response?.data?.error?.message || err?.message || t('حدث خطأ', 'Something went wrong')
 }
@@ -480,7 +573,17 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    if (modal.value === 'meeting') {
+    if (modal.value === 'payment') {
+      const sent = (await axios.post(`/api/v1/chat/threads/${props.threadId}/payment-links`, {
+        amount: payAmount.value,
+        description: pay.description.trim(),
+        note: pay.note.trim() || undefined,
+        expiresInHours: pay.hours,
+        lang: pay.lang
+      })).data.data
+      emit('sent', sent.message)
+      paymentDone.value = sent.link
+    } else if (modal.value === 'meeting') {
       if (meeting.provider === 'personal' && meeting.myLink !== config.value.meetingLink) {
         config.value.meetingLink = (await axios.put('/api/v1/chat/quick-actions/meeting-link', { link: meeting.myLink })).data.data.meetingLink
       }
@@ -632,6 +735,16 @@ textarea.qm-input { resize: vertical; line-height: 1.5; }
 .qm-ghost { background: #fff; color: #334155; border: 1px solid #e2e8f0; }
 
 /* Phones: the menu is a sheet at the bottom of the screen, the windows take the whole width */
+/* Payment link */
+.qm-amount { position: relative; }
+.qm-amount .qm-input { font-size: 1.35rem; font-weight: 800; padding: 10px 70px 10px 14px; letter-spacing: .01em; }
+.qm-amount span { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-size: .8rem; font-weight: 800; color: #64748b; background: #f1f5f9; border-radius: 8px; padding: 3px 8px; }
+.qm-hint.warn { color: #b45309; background: #fffbeb; border: 1px solid #fde68a; border-radius: 10px; padding: 6px 10px; }
+.qm-connect { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 14px 6px 6px; }
+.qm-connect > i { width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; background: #e0e7ff; color: #4338ca; font-size: 1.3rem; }
+.qm-connect b { font-size: .95rem; color: #0f172a; }
+.qm-connect p { margin: 0; font-size: .8rem; color: #475569; line-height: 1.6; }
+
 @media (max-width: 640px) {
   .qa-menu { position: fixed; inset-inline: 8px; bottom: 76px; width: auto; }
   .qm-wrap { align-items: flex-end; padding: 0; }

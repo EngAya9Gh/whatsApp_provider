@@ -8,6 +8,7 @@ const ChatSettings = require('../../models/mongo/ChatSettings');
 const ChatThread = require('../../models/mongo/ChatThread');
 const MemberIntegration = require('../../models/mongo/MemberIntegration');
 const google = require('../integrations/google.service');
+const PaymentGateway = require('../../models/mongo/PaymentGateway');
 const quick = require('./chat.quick');
 
 const PROVIDERS = ['google', 'personal', 'instant'];
@@ -27,16 +28,21 @@ const instantRoom = () => `https://meet.jit.si/Wakeel-${crypto.randomBytes(9).to
 class ChatActionsService {
   /** Everything the composer shows: the member's meeting options and the saved places */
   async config(tenantId, memberKey) {
-    const [settings, mine, googleStatus] = await Promise.all([
+    const [settings, mine, googleStatus, gateway] = await Promise.all([
       ChatSettings.findOne({ tenantId }).select('timezone places').lean(),
       memberKey ? MemberIntegration.findOne({ tenantId, memberKey }).select('meetingLink').lean() : null,
-      google.status(tenantId, memberKey)
+      google.status(tenantId, memberKey),
+      PaymentGateway.findOne({ tenantId }).select('provider currency live').lean()
     ]);
     return {
       timeZone: settings?.timezone || 'Asia/Riyadh',
       meetingLink: mine?.meetingLink || null,
       google: googleStatus,
-      places: (settings?.places || []).map(placeRow)
+      places: (settings?.places || []).map(placeRow),
+      // Payment links: the connected gateway (never its key)
+      payments: gateway
+        ? { connected: true, provider: gateway.provider, currency: gateway.currency, live: !!gateway.live }
+        : { connected: false }
     };
   }
 
