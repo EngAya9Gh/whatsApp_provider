@@ -100,6 +100,7 @@ class AdminService {
       }
     });
     if (!tenant) throw new Error('Tenant not found');
+    delete tenant.passwordHash; // never leaves the server
     
     // Attach metaConfig for frontend convenience
     tenant.metaConfig = tenant.channels && tenant.channels.length > 0 
@@ -137,7 +138,7 @@ class AdminService {
     return prisma.tenant.update({
       where: { id },
       data: {
-        monthlyLimit: data.monthlyLimit !== undefined ? data.monthlyLimit : tenant.monthlyLimit,
+        monthlyLimit: Number.isInteger(data.monthlyLimit) && data.monthlyLimit >= 0 ? data.monthlyLimit : tenant.monthlyLimit,
         metaEnabled: data.metaEnabled !== undefined ? data.metaEnabled : tenant.metaEnabled,
         deductBalance: data.deductBalance !== undefined ? data.deductBalance : tenant.deductBalance,
         customFeatures: data.customFeatures !== undefined ? data.customFeatures : tenant.customFeatures,

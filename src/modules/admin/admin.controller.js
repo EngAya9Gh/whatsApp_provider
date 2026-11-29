@@ -69,13 +69,15 @@ class AdminController {
   async updateSettings(req, res, next) {
     try {
       const { monthlyLimit, metaEnabled, customFeatures, currency, deductBalance } = req.body;
+      const limit = parseInt(monthlyLimit, 10); // empty or invalid = keep the current limit (0 = no limit)
       const tenant = await adminService.updateSettings(req.params.id, {
-        monthlyLimit: parseInt(monthlyLimit),
+        monthlyLimit: Number.isNaN(limit) ? undefined : limit,
         metaEnabled: metaEnabled === true || metaEnabled === 'true',
         deductBalance: deductBalance !== undefined ? (deductBalance === true || deductBalance === 'true') : undefined,
         customFeatures,
         currency
       });
+      delete tenant.passwordHash;
       res.json({ success: true, data: tenant });
     } catch (error) {
       next(error);

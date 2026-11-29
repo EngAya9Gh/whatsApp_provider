@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const config = require('../../config/env');
 const entitlementService = require('../../services/entitlement.service');
 const subUserService = require('../subuser/subuser.service');
+const { signupAccess } = require('../../config/features');
 
 const prisma = require('../../config/prisma');
 
@@ -28,6 +29,11 @@ class AuthService {
     // Default fallback if not found in DB
     const limit = planSetting ? planSetting.limit : 10;
 
+    // A new account can try the product right away: the features chosen in the admin console
+    // (Settings › New accounts; everything when not set) are opened on top of its plan
+    const settings = await prisma.systemSetting.findUnique({ where: { id: 'GLOBAL' } }).catch(() => null);
+    const access = signupAccess(planSetting?.featureFlags, settings?.data);
+
     const tenant = await prisma.tenant.create({
       data: {
         name: data.name,
@@ -35,7 +41,9 @@ class AuthService {
         passwordHash,
         companyName: data.companyName,
         plan: planCode,
-        monthlyLimit: limit
+        monthlyLimit: limit,
+        metaEnabled: access.metaEnabled,
+        ...(Object.keys(access.customFeatures).length ? { customFeatures: access.customFeatures } : {})
       }
     });
     // Signed up through an invite link: the inviter is rewarded when this account's first invoice is paid

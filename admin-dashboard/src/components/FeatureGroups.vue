@@ -9,22 +9,22 @@
             :indeterminate="state(g) === 'some'"
             @change="toggleGroup(g)"
           />
-          <span class="fg-title">{{ g.title }}</span>
-          <span class="fg-badge">{{ g.badge }}</span>
+          <span class="fg-title">{{ ar ? g.titleAr : g.title }}</span>
+          <span class="fg-badge">{{ ar ? g.badgeAr : g.badge }}</span>
         </label>
         <span class="fg-count" :class="'is-' + state(g)">{{ count(g) }}/{{ g.features.length }}</span>
       </header>
-      <p class="fg-desc">{{ g.description }}</p>
+      <p class="fg-desc">{{ ar ? g.descriptionAr : g.description }}</p>
 
       <ul class="fg-list">
         <li v-for="f in g.features" :key="f.key">
           <label class="fg-item">
             <input type="checkbox" :checked="has(f.key)" @change="toggle(f.key, $event.target.checked)" />
             <span class="fg-text">
-              <span class="fg-label">{{ f.label }}</span>
-              <span class="fg-hint">{{ f.hint }}</span>
+              <span class="fg-label">{{ ar ? f.labelAr : f.label }}</span>
+              <span class="fg-hint">{{ ar ? f.hintAr : f.hint }}</span>
             </span>
-            <span v-if="differsFromPlan(f.key)" class="fg-custom" title="Different from the plan">Custom</span>
+            <span v-if="differsFromPlan(f.key)" class="fg-custom" :title="ar ? 'مختلفة عن الباقة' : 'Different from the plan'">{{ ar ? 'خاص' : 'Custom' }}</span>
           </label>
         </li>
       </ul>
@@ -34,6 +34,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { FEATURE_GROUPS, ALL_FEATURE_KEYS } from '../utils/featureCatalog'
 
 // modelValue: the features that are ON (an array of keys). Keys this component does not know are kept as they are.
@@ -43,6 +44,8 @@ const props = defineProps({
   planDefault: { type: Array, default: null }
 })
 const emit = defineEmits(['update:modelValue'])
+const { locale } = useI18n()
+const ar = computed(() => locale.value === 'ar')
 
 const on = computed(() => new Set(Array.isArray(props.modelValue) ? props.modelValue : []))
 const has = (key) => on.value.has(key)

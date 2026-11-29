@@ -8,6 +8,29 @@
     <div v-if="loading" class="text-center py-12 text-slate-400 font-medium text-lg">Loading settings...</div>
 
     <div v-else class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+
+      <!-- New accounts: what opens at sign-up on top of the plan (server: src/config/features.js signupAccess) -->
+      <div class="lg:col-span-2 bg-white rounded-xl p-6 shadow-sm border border-slate-200">
+        <div class="flex items-start justify-between gap-4 flex-wrap mb-4 pb-3 border-b border-slate-100">
+          <div>
+            <h3 class="text-xl font-bold text-slate-900 flex items-center gap-2 m-0"><span>🎁</span> {{ t('الحسابات الجديدة', 'New accounts') }}</h3>
+            <p class="text-sm text-slate-500 mt-1 mb-0 max-w-3xl">
+              {{ t('شو بينفتح لأي حساب جديد لحظة التسجيل، فوق باقته، ليجرّب المنصة بدون ما يستناك. الباقة بتضل تحدد حد الرسائل وعدد الموظفين والأرقام. الحسابات الموجودة ما بتتغير: افتحلها الميزات من صفحة كل عميل.',
+                'What a new account can open the moment it signs up, on top of its plan, so it can try the product without waiting for you. The plan still sets the message limit, team members and numbers. Existing accounts are not changed: open features for them from their page.') }}
+            </p>
+          </div>
+          <div class="flex gap-2 shrink-0">
+            <button type="button" class="px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-700 cursor-pointer hover:border-orange-400" @click="signupFeatures = [...ALL_FEATURE_KEYS]">{{ t('كل شي', 'Everything') }}</button>
+            <button type="button" class="px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-700 cursor-pointer hover:border-orange-400" @click="signupFeatures = [...META_FEATURE_KEYS, 'LIVE_CHAT']">{{ t('Meta + المحادثات', 'Meta + Live Chat') }}</button>
+            <button type="button" class="px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-200 bg-white text-slate-700 cursor-pointer hover:border-orange-400" @click="signupFeatures = []">{{ t('الباقة بس', 'Plan only') }}</button>
+          </div>
+        </div>
+        <FeatureGroups v-model="signupFeatures" />
+        <p class="text-xs text-slate-500 mt-3 mb-0">
+          {{ t('مفتوح هلق', 'Opened now') }}: <b>{{ signupFeatures.length }}</b> / {{ ALL_FEATURE_KEYS.length }}.
+          {{ t('المحادثات بتشمل التذاكر ومحادثات الفريق وويدجت الموقع. الحملات بتضل بحاجة رصيد بالمحفظة إذا الخصم مفعّل.', 'Live Chat includes tickets, team chat and the website widget. Campaigns still need wallet balance when wallet charges are on.') }}
+        </p>
+      </div>
       
       <!-- Seller Details -->
       <div class="bg-white rounded-xl p-6 shadow-sm border border-slate-200">
@@ -313,8 +336,11 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import axios from 'axios'
+import { useI18n } from 'vue-i18n'
+import FeatureGroups from '../components/FeatureGroups.vue'
+import { ALL_FEATURE_KEYS, META_FEATURE_KEYS } from '../utils/featureCatalog'
 
 const loading = ref(true)
 const saving = ref(false)
@@ -359,7 +385,17 @@ const form = ref({
   retentionMessageLogsDays: '',
   retentionAiUsageDays: '',
   retentionChatMessagesDays: '',
-  retentionCampaignDeliveriesDays: 90
+  retentionCampaignDeliveriesDays: 90,
+  signupFeatures: null // never saved = every feature (the server's default)
+})
+
+const { locale } = useI18n()
+const t = (ar, en) => (locale.value === 'ar' ? ar : en)
+
+// New accounts: not set yet means everything is opened at sign-up
+const signupFeatures = computed({
+  get: () => (Array.isArray(form.value.signupFeatures) ? form.value.signupFeatures : [...ALL_FEATURE_KEYS]),
+  set: (next) => { form.value.signupFeatures = [...next] }
 })
 
 const fetchSettings = async () => {
@@ -385,7 +421,7 @@ const saveSettings = async () => {
     const token = localStorage.getItem('admin_token')
     
     // Format numeric values
-    const dataToSave = { ...form.value }
+    const dataToSave = { ...form.value, signupFeatures: signupFeatures.value }
     dataToSave.taxRate = parseFloat(dataToSave.taxRate)
     dataToSave.utilityBaseCost = parseFloat(dataToSave.utilityBaseCost)
     dataToSave.utilityMarkupPercent = parseFloat(dataToSave.utilityMarkupPercent)
