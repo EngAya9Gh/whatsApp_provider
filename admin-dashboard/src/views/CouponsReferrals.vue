@@ -73,7 +73,8 @@
           <button class="btn" :disabled="savingReward">{{ savingReward ? '…' : (isAr ? 'حفظ' : 'Save') }}</button>
         </form>
       </div>
-      <table class="w-full text-sm mt-4">
+      <div class="table-scroll mt-4">
+      <table class="w-full text-sm">
         <thead class="bg-slate-50 text-slate-500 text-xs">
           <tr>
             <th class="th text-start">{{ isAr ? 'صاحب الدعوة' : 'Inviter' }}</th>
@@ -95,6 +96,7 @@
           </tr>
         </tbody>
       </table>
+      </div>
     </div>
   </div>
 </template>

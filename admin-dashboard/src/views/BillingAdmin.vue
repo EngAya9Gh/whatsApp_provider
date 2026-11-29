@@ -7,7 +7,7 @@
       </div>
     </div>
 
-    <div class="panel">
+    <div class="panel table-scroll">
       <div v-if="loading" class="empty-state">Loading invoices...</div>
       <table v-else-if="invoices.length > 0" class="data-table">
         <thead>

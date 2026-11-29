@@ -62,7 +62,7 @@
         </div>
 
         <!-- Recent Signups -->
-        <div class="panel">
+        <div class="panel table-scroll">
           <h3>Recent Signups</h3>
           <table class="data-table">
             <thead>

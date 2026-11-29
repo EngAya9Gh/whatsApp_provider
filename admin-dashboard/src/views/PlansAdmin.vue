@@ -188,7 +188,7 @@ onMounted(() => {
 
 .plans-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(350px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(350px, 100%), 1fr));
   gap: 1.5rem;
 }
 
@@ -238,6 +238,7 @@ onMounted(() => {
   flex-direction: column;
   gap: 0.5rem;
   flex: 1;
+  min-width: 0; /* fields shrink with the card instead of pushing it wider */
 }
 
 .form-group label {
@@ -247,6 +248,9 @@ onMounted(() => {
 }
 
 .form-group input, .form-group textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 0.75rem;
   border: 1px solid #cbd5e1;
   border-radius: 6px;
@@ -303,5 +307,13 @@ onMounted(() => {
   font-weight: 500;
   color: #334155;
   font-size: 0.8rem;
+}
+
+/* Phones: one field per line, one feature per line */
+@media (max-width: 640px) {
+  .header-section h2 { font-size: 1.4rem; }
+  .plan-card { padding: 1rem; }
+  .form-row { flex-direction: column; gap: 1rem; }
+  .features-checklist { grid-template-columns: 1fr; }
 }
 </style>
