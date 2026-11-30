@@ -147,6 +147,34 @@ test('the visitor never sees the team\'s notes, and sees the flow\'s buttons', a
   assert.deepStrictEqual(messages[1].options, [{ id: 'F:q:1', title: 'أ' }]);
 });
 
+test('an open chat waits on the server for the next message, and answers at once when there is news', async () => {
+  const chatWake = require(fromRoot('src/services/chatWake'));
+  const me = await webchat.startSession(ID, 'https://x.com', {});
+  threads = [{ _id: 'th1', contactPhone: `web:${me.visitorId}` }];
+  const t0 = new Date('2026-11-30T10:00:00Z');
+  rows = [{ _id: 'm1', direction: 'INBOUND', content: 'مرحبا', createdAt: t0 }];
+
+  // Nothing newer than what the widget has: the request waits until the conversation gets a message
+  let answered = null;
+  const pending = webchat.visitorMessages(ID, 'https://x.com', me, { after: t0.toISOString(), wait: true }).then((r) => { answered = r; });
+  await new Promise(r => setTimeout(r, 30));
+  assert.strictEqual(answered, null, 'still waiting');
+  chatWake.publish('another-thread');
+  await new Promise(r => setTimeout(r, 30));
+  assert.strictEqual(answered, null, 'another conversation does not wake it');
+
+  rows = [{ _id: 'm2', direction: 'OUTBOUND', content: 'أهلاً، كيف نساعدك؟', createdAt: new Date(t0.getTime() + 5000) }, ...rows];
+  chatWake.publish('th1');
+  await pending;
+  assert.deepStrictEqual(answered.messages.map(m => m.id), ['m1', 'm2']);
+
+  // Already something newer: no waiting at all
+  const started = Date.now();
+  const quick = await webchat.visitorMessages(ID, 'https://x.com', me, { after: t0.toISOString(), wait: true });
+  assert.strictEqual(quick.messages.length, 2);
+  assert.ok(Date.now() - started < 1000);
+});
+
 test('continue on WhatsApp: the link carries the visitor\'s code, and the WhatsApp message links both chats', async () => {
   const me = await webchat.startSession(ID, 'https://x.com', {});
   const { url } = await webchat.whatsappLink(ID, 'https://x.com', me);

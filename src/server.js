@@ -36,6 +36,8 @@ const startServer = async () => {
     const subClient = redisClient.duplicate();
     await Promise.all([pubClient.connect(), subClient.connect()]);
     io.adapter(createAdapter(pubClient, subClient));
+    // Website chat widgets wait here for the team's replies instead of asking every few seconds
+    await require('./services/chatWake').start();
 
     // Restore the WhatsApp QR sessions, unless a separate sessions process holds them (QR_SESSIONS=remote)
     if (runsSessions) await sessionManager.restoreAllSessions();
@@ -91,6 +93,7 @@ const shutdown = () => {
     require('./services/retentionScheduler').stop();
     require('./services/alertScheduler').stop();
     require('./services/paymentScheduler').stop();
+    require('./services/chatWake').stop();
     if (runsBackground) require('./modules/campaign/campaign.dispatcher').stop();
   } catch (e) {}
 

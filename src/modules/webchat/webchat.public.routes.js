@@ -50,7 +50,7 @@ publicApi.get('/:channelId/config', limit('webchat:config', 120, 60, clientIp),
 publicApi.post('/:channelId/session', limit('webchat:session', 30, 600, clientIp),
   reply(req => webchatService.startSession(req.params.channelId, req.get('origin'), req.body || {})));
 publicApi.get('/:channelId/messages', limit('webchat:poll', 60, 60, req => visitorOf(req).visitorId || clientIp(req)),
-  reply(req => webchatService.visitorMessages(req.params.channelId, req.get('origin'), visitorOf(req), { after: req.query.after, seen: req.query.seen === '1' })));
+  reply(req => webchatService.visitorMessages(req.params.channelId, req.get('origin'), visitorOf(req), { after: req.query.after, seen: req.query.seen === '1', wait: req.query.wait === '1' })));
 publicApi.post('/:channelId/messages', limit('webchat:send', 15, 60, req => visitorOf(req).visitorId || clientIp(req)),
   reply(req => webchatService.visitorSend(req.params.channelId, req.get('origin'), visitorOf(req), req.body || {})));
 publicApi.get('/:channelId/whatsapp', limit('webchat:wa', 20, 60, clientIp),

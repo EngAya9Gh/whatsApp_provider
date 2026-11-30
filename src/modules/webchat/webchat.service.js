@@ -6,12 +6,14 @@ const prisma = require('../../config/prisma');
 const ChatThread = require('../../models/mongo/ChatThread');
 const ChatMessage = require('../../models/mongo/ChatMessage');
 const socketService = require('../../services/socket.service');
+const chatWake = require('../../services/chatWake');
 const logger = require('../../utils/logger');
 const { DEFAULTS, normalizeSettings, originAllowed, normalizePhone, hostOf } = require('./webchat.settings');
 
 const PROVIDER = 'WEBCHAT';
 const MAX_TEXT = 2000;
 const CONFIG_CACHE_MS = 30 * 1000;
+const LONG_POLL_MS = 25 * 1000; // under the proxy's 60 s read timeout
 const WIDGET_FIELDS = { id: true, tenantId: true, providerType: true, name: true, status: true, settings: true, createdAt: true, paidUntil: true, billingState: true };
 const channelBilling = require('../channels/channel.billing');
 
@@ -181,24 +183,41 @@ class WebchatService {
 
   /**
    * Messages the visitor may see (never the team's notes), oldest first. `after` (ISO time) returns only
-   * newer ones; `seen` marks the team's replies as read.
+   * newer ones; `seen` marks the team's replies as read. `wait` (with `after`): when nothing is newer yet,
+   * the answer waits up to LONG_POLL_MS for the next message, so a reply shows the moment it is sent.
    */
-  async visitorMessages(channelId, origin, { visitorId, token }, { after, seen } = {}) {
+  async visitorMessages(channelId, origin, { visitorId, token }, { after, seen, wait } = {}) {
     if (!this.verifyVisitor(channelId, visitorId, token)) throw httpError(401, 'Unknown visitor');
     const channel = await this._usable(channelId, origin);
     const thread = await this._visitorThread(channel, visitorId);
     if (!thread) return { messages: [] };
 
     const query = { threadId: thread._id, isInternal: { $ne: true }, type: { $ne: 'INTERNAL_NOTE' } };
-    const since = after ? new Date(after) : null;
-    if (since && !Number.isNaN(since.getTime())) query.createdAt = { $gte: since };
-    const rows = await ChatMessage.find(query).sort({ createdAt: -1 }).limit(100).lean();
+    let since = after ? new Date(after) : null;
+    if (since && Number.isNaN(since.getTime())) since = null;
+    if (since) query.createdAt = { $gte: since };
+    const read = () => ChatMessage.find(query).sort({ createdAt: -1 }).limit(100).lean();
 
+    // What the visitor has on screen now is read; a reply that arrives while waiting is marked by the next request
     if (seen) {
       await ChatMessage.updateMany(
         { threadId: thread._id, direction: 'OUTBOUND', status: { $in: ['SENT', 'DELIVERED'] }, isInternal: { $ne: true } },
         { $set: { status: 'READ' } }
       ).catch(() => {});
+    }
+
+    let rows;
+    if (wait && since) {
+      // Listening starts before the read, so a message saved in between still wakes the request
+      const waiting = chatWake.waiter(thread._id, LONG_POLL_MS);
+      rows = await read();
+      if (rows.some(m => new Date(m.createdAt) > since)) waiting.cancel();
+      else {
+        await waiting.promise;
+        rows = await read();
+      }
+    } else {
+      rows = await read();
     }
     return { messages: rows.reverse().map(toVisitor) };
   }

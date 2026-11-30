@@ -91,6 +91,8 @@ class SocketService {
     // (which applies their visibility scope) — message content never reaches them this way
     const threadId = CHAT_EVENT_THREAD[event]?.(data || {});
     if (threadId) out.to(`${room}:scoped`).emit('chat_activity', { threadId: String(threadId), event });
+    // Website visitors waiting for this conversation's next message get it now (services/chatWake.js)
+    if (event === 'new_chat_message' && threadId) require('./chatWake').publish(threadId);
     logger.info(`Emitted '${event}' to room '${room}'`);
   }
 
