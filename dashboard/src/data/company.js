@@ -1,10 +1,11 @@
 // The legal entity that operates Wakeel. Shown in the site footer and the legal pages.
-// Keep it identical to the documents submitted to Meta for business verification.
+// Keep the legal details identical to the documents submitted to Meta for business verification.
+// email is Wakeel's public contact address (same as ~/Documents/site_tech src/lib/company.ts).
 export const COMPANY = {
   product: { ar: 'وكيل', en: 'Wakeel' },
   legalName: { ar: 'شركة رشد إيه أي', en: 'Rushd AI Company' },
   crNumber: '7053993619',
-  email: 'aya.ghouri@rushdai.com',
+  email: 'info@wakeel.cc',
   phone: '+966539592520',
   phoneDisplay: '+966 53 959 2520',
   website: 'https://rushdai.com',

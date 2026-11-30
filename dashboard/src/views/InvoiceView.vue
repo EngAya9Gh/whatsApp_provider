@@ -345,7 +345,7 @@
               <p>- You have a 60-day window from the issuance date to review and raise any concerns regarding this invoice.</p>
               <p>- For support and complaints, please reach out to us via:</p>
               <p class="indent">1. The integrated Ticketing System inside your Wakeel Dashboard.</p>
-              <p class="indent">2. Our official support email: <strong>support@wakeel.cc</strong></p>
+              <p class="indent">2. Our official support email: <strong>info@wakeel.cc</strong></p>
               <p class="indent">3. Our customer care hotline: <strong>9200015404</strong></p>
               <p>- All inquiries are carefully reviewed, and our team will resolve them within a maximum of 72 hours.</p>
             </div>
@@ -353,7 +353,7 @@
               <p>- يحق لك مراجعة الفاتورة وتقديم أي ملاحظات أو اعتراضات خلال فترة 60 يوماً من تاريخ الإصدار.</p>
               <p>- نسعد باستقبال استفساراتكم وشكاويكم من خلال القنوات الرسمية التالية:</p>
               <p class="indent">1. إنشاء تذكرة دعم فني مباشرة من داخل لوحة تحكم وكيل.</p>
-              <p class="indent">2. التواصل عبر البريد الإلكتروني: <strong>support@wakeel.cc</strong></p>
+              <p class="indent">2. التواصل عبر البريد الإلكتروني: <strong>info@wakeel.cc</strong></p>
               <p class="indent">3. الاتصال بخدمة العملاء: <strong>9200015404</strong></p>
               <p>- يلتزم فريقنا بمراجعة جميع الطلبات ومعالجتها في مدة لا تتجاوز 72 ساعة كحد أقصى.</p>
             </div>
