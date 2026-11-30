@@ -1,0 +1,291 @@
+// Wakeel's public webhook events: what happened, in one envelope for every channel, sent signed and retried
+// to the endpoints the tenant registered (webhook.delivery.js). Documented in /api/docs (src/docs/openapi.js).
+//
+//   { id: "evt_…", type, created_at, account_id, data }
+//
+//   message.received         a customer wrote, on any channel: WhatsApp (Meta and QR), Instagram, Messenger,
+//                            TikTok, the website widget
+//   conversation.assigned    a person (or, from a flow's hand-off, a team) has the conversation now —
+//                            "a human took over"; from routing, by hand, a flow, a "take" or the API
+//   conversation.unassigned  the person was removed from it
+//   conversation.closed      its ticket was closed (by a person, automatically, or the API)
+//   conversation.reopened    its ticket was reopened (the customer wrote again, a person, or the API)
+//
+// publish() never throws and costs one indexed MongoDB read when the tenant has no endpoint for the event;
+// the data of the event (a function) is only built when someone receives it.
+const crypto = require('crypto');
+const mongoose = require('mongoose');
+const logger = require('../../utils/logger');
+const { phoneOf } = require('../channels/channel.kinds');
+
+const EVENT_TYPES = ['message.received', 'conversation.assigned', 'conversation.unassigned', 'conversation.closed', 'conversation.reopened'];
+const TEST_EVENT = 'webhook.test';
+const CHANNEL_TYPES = { META_CLOUD: 'whatsapp', BAILEYS: 'whatsapp_qr', WEBCHAT: 'webchat', MESSENGER: 'messenger', INSTAGRAM: 'instagram', TIKTOK: 'tiktok' };
+const CHANNEL_FIELDS = { id: true, name: true, providerType: true, phoneNumber: true, displayPhoneNumber: true };
+// tickets.assigned_via → how the conversation was taken, as the event says it
+const VIA = { ROUTING: 'routing', MANUAL: 'manual', SELF: 'self', FLOW: 'flow', OPEN: 'open', REPLY: 'reply', API: 'api' };
+
+const newEventId = () => `evt_${crypto.randomBytes(12).toString('hex')}`;
+const buildEvent = (tenantId, type, data) => ({ id: newEventId(), type, created_at: new Date().toISOString(), account_id: tenantId, data });
+
+/** Who did it, for closed / reopened: api (an API key), agent (a person in the dashboard) or system */
+const actorSource = (actor) => (actor?.api ? 'api' : actor ? 'agent' : 'system');
+
+function channelInfo(channel, fallbackId = null) {
+  if (!channel) return { id: fallbackId, type: null, name: null };
+  return {
+    id: channel.id,
+    type: CHANNEL_TYPES[channel.providerType] || 'whatsapp',
+    name: channel.name || channel.displayPhoneNumber || channel.phoneNumber || null
+  };
+}
+
+const contactInfo = (thread, channel) => ({
+  address: thread?.contactPhone || null,
+  phone: thread ? phoneOf(thread, channel) : null,
+  name: thread?.contactName || null
+});
+
+/** Media of the inbox is served by the API (/api/v1/chat/media/…): a full URL, fetched with the API key */
+function absoluteUrl(u) {
+  if (!u) return null;
+  if (/^https?:\/\//i.test(u)) return u;
+  const base = String(process.env.APP_URL || '').replace(/\/+$/, '');
+  return `${base}${u.startsWith('/') ? '' : '/'}${u}`;
+}
+
+const locationInfo = (l) => (l && Number.isFinite(Number(l.latitude)) ? {
+  latitude: Number(l.latitude), longitude: Number(l.longitude), name: l.name || null, address: l.address || null
+} : null);
+
+async function memberOf(tenantId, subUserId) {
+  if (!subUserId) return null;
+  const prisma = require('../../config/prisma');
+  const m = await prisma.subUser.findFirst({ where: { id: subUserId, tenantId }, select: { id: true, name: true } }).catch(() => null);
+  return { id: subUserId, name: m?.name || null };
+}
+
+async function teamOf(tenantId, channelId) {
+  const Team = require('../../models/mongo/Team');
+  const team = await Team.findOne({ tenantId, channelIds: channelId }).select('name').lean().catch(() => null);
+  return team ? { id: String(team._id), name: team.name || null } : null;
+}
+
+/** Ids of the tenant's enabled endpoints that take this event */
+async function endpointsFor(tenantId, type) {
+  if (mongoose.connection.readyState !== 1) return [];
+  const WebhookEndpoint = require('../../models/mongo/WebhookEndpoint');
+  const rows = await WebhookEndpoint.find({ tenantId, enabled: true, events: { $in: [type, '*'] } }).select('_id').lean();
+  return rows.map(r => r._id);
+}
+
+/**
+ * Sends an event to the tenant's endpoints that take it. `data` is the event's data, or a function that
+ * builds it (called only when an endpoint wants it; returning null cancels the event).
+ * Returns the event, or null when nobody receives it. Never throws.
+ */
+async function publish(tenantId, type, data) {
+  try {
+    if (!tenantId) return null;
+    const endpointIds = await endpointsFor(tenantId, type);
+    if (!endpointIds.length) return null;
+    const payload = typeof data === 'function' ? await data() : data;
+    if (!payload) return null;
+    const event = buildEvent(tenantId, type, payload);
+    await require('./webhook.delivery').enqueue(tenantId, endpointIds, event);
+    return event;
+  } catch (err) {
+    logger.warn(`[Webhooks] Could not publish ${type} for tenant ${tenantId}: ${err.message}`);
+    return null;
+  }
+}
+
+// ─── message.received ──────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A customer message saved in a Live Chat conversation (chat.service _receive), any channel.
+ * chatMessage: the saved ChatMessage; message: the channel's message in the common shape (interactiveId).
+ */
+function messageReceived(tenantId, { channelId, thread, chatMessage, message = {}, ticketId = null, flowHandled = false }) {
+  return publish(tenantId, 'message.received', async () => {
+    const prisma = require('../../config/prisma');
+    const [channel, ticket] = await Promise.all([
+      prisma.whatsAppChannel.findUnique({ where: { id: channelId }, select: CHANNEL_FIELDS }).catch(() => null),
+      ticketId ? prisma.ticket.findFirst({ where: { id: ticketId, tenantId }, select: { id: true, assignedToId: true } }).catch(() => null) : null
+    ]);
+    return {
+      thread_id: String(thread._id),
+      ticket_id: ticket?.id || ticketId || null,
+      channel: channelInfo(channel, channelId),
+      contact: contactInfo(thread, channel),
+      message: {
+        id: String(chatMessage._id),
+        external_id: chatMessage.metaMessageId || null,
+        type: String(chatMessage.type || 'TEXT').toLowerCase(),
+        text: chatMessage.content || null,
+        media_url: absoluteUrl(chatMessage.mediaUrl),
+        mime_type: chatMessage.mediaMime || null,
+        interactive_id: message.interactiveId || null,
+        location: locationInfo(chatMessage.location),
+        timestamp: new Date(chatMessage.createdAt || Date.now()).toISOString()
+      },
+      assignee: ticket?.assignedToId ? await memberOf(tenantId, ticket.assignedToId) : null,
+      flow_handled: !!flowHandled
+    };
+  });
+}
+
+/** The message of a WhatsApp QR (Baileys) event in the common shape, or null for what is not a message */
+function describeBaileysMessage(raw) {
+  let m = raw || {};
+  // Disappearing / view-once / edited wrappers carry the real message inside
+  for (let i = 0; i < 3; i++) {
+    const inner = m.ephemeralMessage?.message || m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    m = inner;
+  }
+  const media = (type, part) => ({ type, text: part.caption || null, mime_type: part.mimetype || null });
+  if (m.conversation) return { type: 'text', text: m.conversation };
+  if (m.extendedTextMessage) return { type: 'text', text: m.extendedTextMessage.text || '' };
+  if (m.imageMessage) return media('image', m.imageMessage);
+  if (m.videoMessage) return media('video', m.videoMessage);
+  if (m.audioMessage) return media('audio', m.audioMessage);
+  if (m.documentMessage) return { ...media('document', m.documentMessage), file_name: m.documentMessage.fileName || null };
+  if (m.stickerMessage) return { type: 'sticker', text: null, mime_type: m.stickerMessage.mimetype || null };
+  if (m.locationMessage || m.liveLocationMessage) {
+    const l = m.locationMessage || m.liveLocationMessage;
+    const location = { latitude: Number(l.degreesLatitude), longitude: Number(l.degreesLongitude), name: l.name || null, address: l.address || null };
+    return { type: 'location', text: [location.name, location.address].filter(Boolean).join('\n') || null, location };
+  }
+  if (m.buttonsResponseMessage) return { type: 'interactive', text: m.buttonsResponseMessage.selectedDisplayText || null, interactive_id: m.buttonsResponseMessage.selectedButtonId || null };
+  if (m.listResponseMessage) return { type: 'interactive', text: m.listResponseMessage.title || null, interactive_id: m.listResponseMessage.singleSelectReply?.selectedRowId || null };
+  if (m.templateButtonReplyMessage) return { type: 'interactive', text: m.templateButtonReplyMessage.selectedDisplayText || null, interactive_id: m.templateButtonReplyMessage.selectedId || null };
+  if (m.interactiveResponseMessage) return { type: 'interactive', text: m.interactiveResponseMessage.body?.text || null, interactive_id: null };
+  if (m.contactMessage || m.contactsArrayMessage) return { type: 'contacts', text: m.contactMessage?.displayName || null };
+  // Reactions, deletions, key distribution, polls updates… are not customer messages
+  if (m.reactionMessage || m.protocolMessage || m.senderKeyDistributionMessage || m.pollUpdateMessage) return null;
+  return { type: 'unsupported', text: null };
+}
+
+const tsOf = (ts) => {
+  const n = ts && typeof ts === 'object' && typeof ts.toNumber === 'function' ? ts.toNumber() : Number(ts);
+  return Number.isFinite(n) && n > 0 ? new Date(n * 1000).toISOString() : new Date().toISOString();
+};
+
+/**
+ * A customer message to a WhatsApp QR number (whatsapp/session.manager.js). QR numbers have no Live Chat:
+ * no conversation id, the reply goes through POST /api/v1/message/send. Groups, status updates and
+ * channels are left out, and a message seen twice is sent once.
+ */
+async function qrMessageReceived(tenantId, msg) {
+  const jid = msg?.key?.remoteJid || '';
+  if (!msg?.message || msg.key.fromMe || /@(g\.us|broadcast|newsletter)$/.test(jid)) return null;
+  const described = describeBaileysMessage(msg.message);
+  if (!described) return null;
+  const phone = (msg.key.remoteJidAlt || jid).replace(/@.*$/, '').replace(/:\d+$/, '');
+  if (!phone) return null;
+
+  // Reconnections can hand the same message again
+  try {
+    const { redisClient } = require('../../config/redis');
+    if (msg.key.id && redisClient.status === 'ready') {
+      const fresh = await redisClient.set(`webhooks:qr-seen:${tenantId}:${msg.key.id}`, '1', 'EX', 24 * 3600, 'NX');
+      if (!fresh) return null;
+    }
+  } catch { /* better twice than never */ }
+
+  return publish(tenantId, 'message.received', async () => {
+    const prisma = require('../../config/prisma');
+    const channel = await prisma.whatsAppChannel.findFirst({ where: { tenantId, providerType: 'BAILEYS' }, select: CHANNEL_FIELDS, orderBy: { createdAt: 'asc' } }).catch(() => null);
+    const { type, text = null, mime_type = null, interactive_id = null, location = null, file_name } = described;
+    return {
+      thread_id: null,
+      ticket_id: null,
+      channel: channel ? channelInfo(channel) : { id: null, type: 'whatsapp_qr', name: null },
+      contact: { address: phone, phone, name: msg.pushName || null },
+      message: {
+        id: msg.key.id || null,
+        external_id: msg.key.id || null,
+        type,
+        text,
+        media_url: null,
+        mime_type,
+        interactive_id,
+        location,
+        ...(file_name !== undefined && { file_name }),
+        timestamp: tsOf(msg.messageTimestamp)
+      },
+      assignee: null,
+      flow_handled: false
+    };
+  });
+}
+
+// ─── conversation.* ────────────────────────────────────────────────────────────────────────────────
+
+/** What every conversation event carries about the ticket, its conversation and who has it */
+async function conversationData(tenantId, ticket, extra = {}) {
+  const prisma = require('../../config/prisma');
+  const ChatThread = require('../../models/mongo/ChatThread');
+  const [thread, channel, assignee, team] = await Promise.all([
+    ChatThread.findById(ticket.threadId).select('contactPhone contactName contactInfo').lean().catch(() => null),
+    prisma.whatsAppChannel.findUnique({ where: { id: ticket.channelId }, select: CHANNEL_FIELDS }).catch(() => null),
+    memberOf(tenantId, ticket.assignedToId),
+    teamOf(tenantId, ticket.channelId)
+  ]);
+  return {
+    thread_id: String(ticket.threadId),
+    ticket: { id: ticket.id, number: ticket.ticketNumber || null, status: String(ticket.status || '').toLowerCase() || null, subject: ticket.subject || null },
+    channel: channelInfo(channel, ticket.channelId),
+    contact: contactInfo(thread, channel),
+    assignee,
+    team,
+    ...extra
+  };
+}
+
+/**
+ * Someone has the conversation now. via: routing, manual, self, flow, api, open, reply (or a tickets
+ * assigned_via code). A flow's hand-off to a team nobody could be routed to yet: the ticket has no
+ * assignee, the event names the team.
+ */
+function conversationAssigned(tenantId, ticket, { via = 'manual' } = {}) {
+  return publish(tenantId, 'conversation.assigned', async () => {
+    const data = await conversationData(tenantId, ticket, { via: VIA[via] || String(via).toLowerCase() });
+    return data.assignee || data.team ? data : null;
+  });
+}
+
+function conversationUnassigned(tenantId, ticket, { previousAssigneeId = null, via = 'manual' } = {}) {
+  return publish(tenantId, 'conversation.unassigned', async () => conversationData(tenantId, { ...ticket, assignedToId: null }, {
+    previous_assignee: await memberOf(tenantId, previousAssigneeId),
+    via: VIA[via] || String(via).toLowerCase()
+  }));
+}
+
+/** by: agent, api, auto (no answer from the customer for the set time) or system */
+function conversationClosed(tenantId, ticket, { by = 'agent', resolution = null } = {}) {
+  return publish(tenantId, 'conversation.closed', () => conversationData(tenantId, ticket, { closed_by: by, resolution: resolution || null }));
+}
+
+/** by: customer (wrote again), agent, api or system */
+function conversationReopened(tenantId, ticket, { by = 'agent' } = {}) {
+  return publish(tenantId, 'conversation.reopened', () => conversationData(tenantId, ticket, { reopened_by: by }));
+}
+
+module.exports = {
+  EVENT_TYPES,
+  TEST_EVENT,
+  CHANNEL_TYPES,
+  buildEvent,
+  newEventId,
+  actorSource,
+  publish,
+  messageReceived,
+  qrMessageReceived,
+  describeBaileysMessage,
+  conversationAssigned,
+  conversationUnassigned,
+  conversationClosed,
+  conversationReopened
+};

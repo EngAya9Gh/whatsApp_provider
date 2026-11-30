@@ -89,6 +89,7 @@ class RoutingService {
     if (won.count === 0) return null;
     await require('../tickets/tickets.service').stampAssigned(ticket.id, 'ROUTING');
     await Team.updateOne({ _id: team._id }, { $set: { lastAssignedUserId: chosen } });
+    await require('../webhooks/webhook.events').conversationAssigned(tenantId, { ...ticket, assignedToId: chosen }, { via: 'ROUTING' });
     logger.info(`[Routing] Ticket ${ticket.id} → ${chosen} (team ${team.name})`);
     return chosen;
   }

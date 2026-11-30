@@ -77,6 +77,10 @@ class SessionManager {
         // If the message was sent by us (outgoing), skip button replies and auto-responders
         if (msg.key.fromMe) continue;
 
+        // Signed webhooks: message.received (QR numbers have no Live Chat, so it leaves from here)
+        require('../webhooks/webhook.events').qrMessageReceived(tenantId, msg)
+          .catch(e => logger.warn(`[Webhooks] QR message.received: ${e.message}`));
+
         // Button Reply
         const btnReply = msg.message?.buttonsResponseMessage;
         if (btnReply) {

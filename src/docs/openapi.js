@@ -30,6 +30,8 @@ const page = (description = 'Page number') => ({ name: 'page', in: 'query', sche
 const limit = (def, max) => ({ name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, default: def, ...(max && { maximum: max }) }, description: 'Items per page' });
 const threadIdParam = { name: 'threadId', in: 'path', required: true, schema: OBJECT_ID, description: 'Conversation id (`id` of an item of GET /api/v1/chat/threads)' };
 const idParam = (description) => ({ name: 'id', in: 'path', required: true, schema: UUID, description });
+const webhookIdParam = { name: 'id', in: 'path', required: true, schema: OBJECT_ID, description: 'Endpoint id (`id` from GET /api/v1/webhooks)' };
+const { EVENT_TYPES: WEBHOOK_EVENTS } = require('../modules/webhooks/webhook.events');
 
 /** The usual failures of a request, in addition to the ones listed on the operation */
 const COMMON_ERRORS = { 400: errorRef('BadRequest'), 401: errorRef('Unauthorized'), 403: errorRef('Forbidden') };
@@ -49,6 +51,32 @@ const sendOperation = (summary, description, requestBody, responses = { 200: okR
   requestBody,
   responses: { ...SEND_ERRORS, ...responses },
   ...rest
+});
+
+// ── Signed webhook events (src/modules/webhooks) ──
+const SIGNED_HEADERS = [
+  { name: 'X-Wakeel-Signature', in: 'header', required: true, schema: { type: 'string', example: 't=1764495000,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd' }, description: 'HMAC-SHA256 of "<t>.<raw body>" with the endpoint\'s secret (see Webhooks at the top of the page). Two v1 values for 24 hours after a secret rotation.' },
+  { name: 'X-Wakeel-Event', in: 'header', required: true, schema: { type: 'string', example: 'message.received' } },
+  { name: 'X-Wakeel-Delivery', in: 'header', required: true, schema: { type: 'string', example: 'dlv_0a1b2c3d4e5f60718293a4b5' }, description: 'Same on every retry of this event to this endpoint: skip one you already handled' }
+];
+const envelopeExample = (type, data) => ({ id: 'evt_5f1c2e9a7b3d4c6e8f0a1b2c', type, created_at: '2026-11-30T09:30:00.000Z', account_id: '0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f', data });
+const signedEvent = (type, summary, description, dataSchema, example) => ({
+  post: {
+    summary: `Signed · ${summary}`,
+    description,
+    parameters: SIGNED_HEADERS,
+    requestBody: jsonBody({ allOf: [ref('WebhookEnvelope'), { type: 'object', properties: { type: { const: type }, ...(dataSchema && { data: ref(dataSchema) }) } }] }, envelopeExample(type, example)),
+    responses: { 200: { description: 'Any 2xx within 10 seconds = delivered. Anything else is retried (1 min, 5 min, 30 min, 2 h, 5 h, 10 h).' } }
+  }
+});
+const conversationExample = (extra = {}) => ({
+  thread_id: '674a1f2c3d4e5f6789012345',
+  ticket: { id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b', number: '#TK-0042', status: 'open', subject: 'محادثة واتساب' },
+  channel: { id: '2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e', type: 'whatsapp', name: 'Support line' },
+  contact: { address: '966500000000', phone: '966500000000', name: 'Sara' },
+  assignee: { id: '7c9e6679-7425-40de-944b-e07fc1f90ae7', name: 'Ahmed' },
+  team: { id: '674a1f2c3d4e5f67890123aa', name: 'Support' },
+  ...extra
 });
 
 const INTRO = `
@@ -89,9 +117,105 @@ Success answers are JSON with \`"success": true\`. Failures carry an HTTP status
 | 429 | Rate limit: 30 messages per minute to one recipient; 3 OTPs per 15 minutes to one phone. Headers X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After say when to retry |
 
 ## Webhooks (Wakeel calling you)
-On the dashboard page **Developer Tools** set a Webhook URL to receive customer messages and delivery
-statuses, and a CRM base URL + token for contact and ticket sync. The payloads are described at the end of
-this document under **Webhooks**.
+There are two kinds. New integrations (AI agents, CRMs, help desks) should use the **signed webhooks**.
+
+### Signed webhooks
+One format for every channel: WhatsApp (Meta Cloud and QR numbers), Instagram, Messenger, TikTok and the
+website widget. Register an HTTPS endpoint on **Developer Tools → Signed webhooks**, or from your own system
+with an API key (\`POST /api/v1/webhooks\`, tag **Webhooks** below). The answer shows the endpoint's signing
+\`secret\` **once**: store it.
+
+| Event | Sent when |
+|---|---|
+| \`message.received\` | A customer sent a message, on any channel |
+| \`conversation.assigned\` | A person has the conversation now (a human took over): the team's routing, assigned by hand, taken by an agent, a flow's hand-off, or the API. From a flow's hand-off to a team nobody could take yet, \`assignee\` is null and \`team\` is set |
+| \`conversation.unassigned\` | The person was removed from the conversation |
+| \`conversation.closed\` | Its ticket was closed (by a person, automatically after silence, or the API) |
+| \`conversation.reopened\` | Its ticket was reopened (the customer wrote again, a person, or the API) |
+| \`webhook.test\` | You pressed "Send test" (or called \`POST /api/v1/webhooks/{id}/test\`) |
+
+Every call is a \`POST\` with a JSON body in the same envelope:
+
+\`\`\`json
+{
+  "id": "evt_5f1c2e9a7b3d4c6e8f0a1b2c",
+  "type": "message.received",
+  "created_at": "2026-11-30T09:30:00.000Z",
+  "account_id": "<your account id>",
+  "data": { "...": "depends on the type, see Webhooks at the end of this page" }
+}
+\`\`\`
+
+Headers: \`X-Wakeel-Event\` (the type), \`X-Wakeel-Delivery\` (one id per event and endpoint, the same on
+every retry: skip a delivery you already handled), and \`X-Wakeel-Signature\`.
+
+**Verify the signature.** \`X-Wakeel-Signature: t=<unix seconds>,v1=<hex>\` where the hex is
+HMAC-SHA256 of \`"<t>.<raw body>"\` with your secret. Compute it over the raw body exactly as received (not
+re-serialised JSON), compare in constant time with every \`v1\` (after a secret rotation there are two, for
+24 hours), and refuse a \`t\` older than 5 minutes.
+
+\`\`\`js
+// Node.js (Express): app.post('/wakeel', express.raw({ type: 'application/json' }), handler)
+const crypto = require('crypto');
+function isFromWakeel(req, secret) {
+  const header = req.get('X-Wakeel-Signature') || '';
+  const t = (header.match(/t=(\\d+)/) || [])[1];
+  const sigs = [...header.matchAll(/v1=([0-9a-f]{64})/g)].map(m => m[1]);
+  if (!t || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;
+  const expected = crypto.createHmac('sha256', secret).update(t + '.' + req.body.toString('utf8')).digest('hex');
+  return sigs.some(s => crypto.timingSafeEqual(Buffer.from(s, 'hex'), Buffer.from(expected, 'hex')));
+}
+\`\`\`
+
+\`\`\`php
+// PHP
+$body = file_get_contents('php://input');
+preg_match('/t=(\\d+)/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $t);
+preg_match_all('/v1=([0-9a-f]{64})/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $v1);
+$expected = hash_hmac('sha256', ($t[1] ?? '') . '.' . $body, $secret);
+$valid = isset($t[1]) && abs(time() - (int) $t[1]) <= 300
+  && count(array_filter($v1[1], fn ($s) => hash_equals($expected, $s))) > 0;
+\`\`\`
+
+\`\`\`python
+# Python (Flask: body = request.get_data())
+import hmac, hashlib, re, time
+def is_from_wakeel(header, body, secret):
+    t = re.search(r"t=(\\d+)", header or "")
+    if not t or abs(time.time() - int(t.group(1))) > 300:
+        return False
+    expected = hmac.new(secret.encode(), t.group(1).encode() + b"." + body, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(expected, s) for s in re.findall(r"v1=([0-9a-f]{64})", header))
+\`\`\`
+
+**Answer fast, retries.** Answer with any \`2xx\` within 10 seconds (queue the work and answer first).
+Anything else (another status, a timeout, a refused connection) is retried after 1 min, 5 min, 30 min,
+2 h, 5 h and 10 h: 7 attempts over about 17.5 hours. Events are not guaranteed to arrive in order: use
+\`created_at\`. Every delivery and its attempts are kept 30 days (\`GET /api/v1/webhooks/{id}/deliveries\`),
+and one can be sent again (\`…/resend\`). An endpoint that keeps failing for more than 24 hours (20 failed
+attempts or more in a row) is **disabled**: the dashboard shows why; turn it back on with
+\`PATCH /api/v1/webhooks/{id}\` \`{"enabled": true}\`.
+
+**Replying.** With \`data.thread_id\`: \`POST /api/v1/chat/threads/{thread_id}/messages\` (any channel of Live
+Chat). Messages to a QR number have no conversation in Wakeel (\`thread_id\` is null): send with
+\`POST /api/v1/message/send\` to \`data.contact.phone\`.
+
+**A bot and a human team.** When \`conversation.assigned\` arrives (or \`message.received\` has a non-null
+\`data.assignee\`), a person has the conversation: stop answering automatically until
+\`conversation.unassigned\` or \`conversation.closed\`. If the team's routing assigns every new conversation at
+once, \`conversation.assigned\` follows the first message right away: set the team's routing to manual to let
+the bot answer first and hand over with \`POST /api/v1/tickets/{id}/assign\`. Turn off Wakeel's own automatic
+replies (flows, auto replies, AI agent) on the channels your bot answers, so that only one of them replies;
+\`data.flow_handled\` is true when a Wakeel flow already answered a message.
+
+Not sent: answers to Wakeel's rating request (they become the ticket's rating), messages Meta's own AI agent
+answers (standby), WhatsApp QR groups and status updates.
+
+### CRM webhook (older format)
+On **Developer Tools → CRM webhook** set one Webhook URL to receive Meta Cloud messages and delivery statuses
+in Meta's own format, plus \`client.sync\`, \`ticket.sync\` and \`ticket.rated\`, and a CRM base URL + token for
+contact sync. It is unsigned and not retried; it keeps working as before. The payloads are at the end of this
+page under **Webhooks**, marked "CRM webhook".
 `;
 
 function buildSpec(serverUrl = 'http://localhost:3000') {
@@ -112,7 +236,8 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       { name: 'Inbox', description: 'Read the conversations of Live Chat and reply from your own system (needs the Live Chat feature)' },
       { name: 'Contacts', description: 'Contacts and contact groups (the audience of campaigns)' },
       { name: 'Channels', description: 'Your numbers and channels' },
-      { name: 'Tickets', description: 'Support tickets opened on conversations' }
+      { name: 'Tickets', description: 'Support tickets opened on conversations' },
+      { name: 'Webhooks', description: 'Endpoints that receive signed events (message.received, conversation.assigned…), and their delivery log. A partner\'s "connect" button can register itself with the account\'s API key. Owner only: an API key, or the owner\'s dashboard login (team members are refused).' }
     ],
     paths: {
       // ── Messages ─────────────────────────────────────────────────────────────────────────────────
@@ -432,14 +557,97 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
         post: operation('Tickets', 'Assign a ticket', 'Gives the ticket to a team member (`assignedToId`), or to nobody (null).',
           { 200: jsonResponse('Assigned', dataOf(ref('Ticket'))), 404: errorRef('NotFound') },
           { parameters: [idParam('Ticket id')], requestBody: jsonBody({ type: 'object', properties: { assignedToId: { type: ['string', 'null'] } } }, { assignedToId: '7c9e6679-7425-40de-944b-e07fc1f90ae7' }) })
+      },
+
+      // ── Webhooks ─────────────────────────────────────────────────────────────────────────────────
+      '/api/v1/webhooks': {
+        get: operation('Webhooks', 'List webhook endpoints', 'The signed-webhook endpoints of the account, with their health. The secret is never returned here.',
+          { 200: jsonResponse('Endpoints', dataOf({ type: 'array', items: ref('WebhookEndpoint') })) }),
+        post: operation('Webhooks', 'Register a webhook endpoint',
+          'Adds an HTTPS endpoint that receives the chosen events (`["*"]` = all, the default). The answer carries the signing `secret` **once**: store it to verify `X-Wakeel-Signature`. Up to 10 endpoints per account; a URL already registered answers 409 with the existing endpoint\'s id (rotate its secret or delete it).',
+          {
+            201: jsonResponse('Registered', dataOf(ref('WebhookEndpointWithSecret'))),
+            409: jsonResponse('This URL is already registered', { type: 'object', properties: { error: ref('ErrorBody'), data: { type: 'object', properties: { id: OBJECT_ID } } } }, { error: { message: 'This URL is already registered. Change or delete the existing endpoint, or rotate its secret.', code: 'ENDPOINT_EXISTS' }, data: { id: '674a1f2c3d4e5f6789012345' } })
+          },
+          {
+            requestBody: jsonBody({
+              type: 'object', required: ['url'],
+              properties: {
+                url: { type: 'string', format: 'uri', maxLength: 2000, description: 'https only, on a public address' },
+                events: { type: 'array', items: { type: 'string', enum: ['*', ...WEBHOOK_EVENTS] }, default: ['*'] },
+                description: { type: 'string', maxLength: 200 },
+                enabled: { type: 'boolean', default: true }
+              }
+            }, { url: 'https://agent.example.com/hooks/wakeel', events: ['message.received', 'conversation.assigned', 'conversation.closed', 'conversation.reopened'], description: 'AI agent' })
+          })
+      },
+      '/api/v1/webhooks/{id}': {
+        get: operation('Webhooks', 'One webhook endpoint', '', { 200: jsonResponse('Endpoint', dataOf(ref('WebhookEndpoint'))), 404: errorRef('NotFound') }, { parameters: [webhookIdParam] }),
+        patch: operation('Webhooks', 'Change, turn off or turn on an endpoint',
+          'Any of `url`, `events`, `description`, `enabled`. `enabled: true` turns back on an endpoint that was disabled (by you or after failing for over 24 hours) and clears its failures.',
+          { 200: jsonResponse('Updated', dataOf(ref('WebhookEndpoint'))), 404: errorRef('NotFound'), 409: errorRef('Conflict') },
+          { parameters: [webhookIdParam], requestBody: jsonBody({ type: 'object', properties: { url: { type: 'string', format: 'uri' }, events: { type: 'array', items: { type: 'string', enum: ['*', ...WEBHOOK_EVENTS] } }, description: { type: 'string', maxLength: 200 }, enabled: { type: 'boolean' } } }, { enabled: true }) }),
+        delete: operation('Webhooks', 'Delete an endpoint', 'Removes the endpoint and its delivery log. Deliveries still waiting are dropped.',
+          { 200: jsonResponse('Deleted', dataOf({ type: 'object', properties: { id: OBJECT_ID, deleted: { type: 'boolean', const: true } } })), 404: errorRef('NotFound') }, { parameters: [webhookIdParam] })
+      },
+      '/api/v1/webhooks/{id}/rotate-secret': {
+        post: operation('Webhooks', 'Rotate the signing secret',
+          'Returns a new `secret` (shown once). For the next 24 hours requests carry two `v1` signatures, with the new and the previous secret, so you can switch without missing events.',
+          { 200: jsonResponse('New secret', dataOf({ allOf: [ref('WebhookEndpointWithSecret'), { type: 'object', properties: { previousSecretExpiresAt: DATE } }] })), 404: errorRef('NotFound') }, { parameters: [webhookIdParam] })
+      },
+      '/api/v1/webhooks/{id}/test': {
+        post: operation('Webhooks', 'Send a test event',
+          'Sends a `webhook.test` event to the endpoint now, once (also when it is disabled, to check it before turning it back on), and returns what it answered.',
+          { 200: jsonResponse('What the endpoint answered', dataOf(ref('WebhookSendResult'))), 404: errorRef('NotFound') }, { parameters: [webhookIdParam] })
+      },
+      '/api/v1/webhooks/{id}/deliveries': {
+        get: operation('Webhooks', 'Delivery log of an endpoint', 'Deliveries of the last 30 days, newest first, with their attempts and the event sent.',
+          { 200: jsonResponse('Deliveries', dataOf({ type: 'array', items: ref('WebhookDelivery') }, { meta: ref('Pagination') })), 404: errorRef('NotFound') },
+          {
+            parameters: [
+              webhookIdParam,
+              { name: 'status', in: 'query', schema: { type: 'string' }, description: 'One or more of PENDING, RETRYING, SUCCEEDED, FAILED separated by commas', example: 'FAILED' },
+              page(), limit(20, 100)
+            ]
+          })
+      },
+      '/api/v1/webhooks/{id}/deliveries/{deliveryId}/resend': {
+        post: operation('Webhooks', 'Send a delivery again', 'Sends the same event again now, once, with the same `X-Wakeel-Delivery`. 409 when the endpoint is disabled.',
+          { 200: jsonResponse('What the endpoint answered', dataOf(ref('WebhookSendResult'))), 404: errorRef('NotFound'), 409: errorRef('Conflict') },
+          { parameters: [webhookIdParam, { name: 'deliveryId', in: 'path', required: true, schema: { type: 'string', example: 'dlv_0a1b2c3d4e5f60718293a4b5' }, description: '`id` of an item of the delivery log (the X-Wakeel-Delivery header)' }] })
       }
     },
 
     // ── Webhooks: what Wakeel sends to your server ───────────────────────────────────────────────────
     webhooks: {
+      'message.received': signedEvent('message.received', 'A customer sent a message (any channel)',
+        'Sent for every customer message on every channel: WhatsApp Meta Cloud and QR numbers, Instagram, Messenger, TikTok and the website widget. `data.channel.type` says which. `thread_id` is null for QR numbers (no Live Chat conversation): reply with POST /api/v1/message/send. `assignee` is the person who has the conversation now (null = nobody: a bot may answer). `media_url` (images, files, voice notes) is fetched with your API key.',
+        'MessageReceivedData', {
+          thread_id: '674a1f2c3d4e5f6789012345',
+          ticket_id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b',
+          channel: { id: '2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e', type: 'whatsapp', name: 'Support line' },
+          contact: { address: '966500000000', phone: '966500000000', name: 'Sara' },
+          message: { id: '674a1f2c3d4e5f6789012399', external_id: 'wamid.HBgMOTY2NTAwMDAwMDAwFQIAEhggNzY4QUFCQzAwMDAwMDAwMAA=', type: 'text', text: 'When does my order arrive?', media_url: null, mime_type: null, interactive_id: null, location: null, timestamp: '2026-11-30T09:30:00.000Z' },
+          assignee: null,
+          flow_handled: false
+        }),
+      'conversation.assigned': signedEvent('conversation.assigned', 'A person (or a team) has the conversation now',
+        'A human took over: the team\'s routing gave it to someone (`via: routing`), it was assigned by hand (`manual`) or with the API (`api`), an agent took it (`self`, or `open` / `reply` when opening or answering it), or a flow handed it over (`flow`). When a flow hands it to a team and nobody could take it yet, `assignee` is null and `team` is set. A bot should stop answering until `conversation.unassigned` or `conversation.closed`.',
+        'ConversationEventData', conversationExample({ via: 'routing' })),
+      'conversation.unassigned': signedEvent('conversation.unassigned', 'The person was removed from the conversation',
+        'Sent when the conversation\'s ticket is left with nobody (`assignee` is null). `previous_assignee` is who had it.',
+        'ConversationEventData', conversationExample({ assignee: null, previous_assignee: { id: '7c9e6679-7425-40de-944b-e07fc1f90ae7', name: 'Ahmed' }, via: 'manual' })),
+      'conversation.closed': signedEvent('conversation.closed', 'The conversation\'s ticket was closed',
+        '`closed_by`: `agent` (a person in the dashboard), `api`, `auto` (the customer stayed silent for the time set in Ticket settings) or `system`. `resolution` is what the person wrote when closing, if anything.',
+        'ConversationEventData', conversationExample({ ticket: { id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b', number: '#TK-0042', status: 'closed', subject: 'Late delivery' }, closed_by: 'agent', resolution: 'Order resent' })),
+      'conversation.reopened': signedEvent('conversation.reopened', 'The conversation\'s ticket was reopened',
+        '`reopened_by`: `customer` (they wrote again soon after the close), `agent`, `api` or `system`. `assignee` is who has it now (the person who handled it before stays, unless deactivated).',
+        'ConversationEventData', conversationExample({ reopened_by: 'customer' })),
+      'webhook.test': signedEvent('webhook.test', 'Test event', 'Sent by "Send test" on Developer Tools or POST /api/v1/webhooks/{id}/test. Answer 2xx.',
+        null, { endpoint_id: '674a1f2c3d4e5f6789012345', message: 'This is a test event from Wakeel. Answer with any 2xx status to confirm it arrived.' }),
       incomingMessage: {
         post: {
-          summary: 'A customer wrote to one of your Meta Cloud numbers',
+          summary: 'CRM webhook · A customer wrote to one of your Meta Cloud numbers',
           description: 'POSTed to your Webhook URL (Developer Tools) for each message a customer sends to a **Meta Cloud** number, unless incoming messages are turned off there. The body is the message exactly as Meta\'s Cloud API delivers it (one message per call); `metadata.phone_number_id` says which number received it, `contacts[0].profile.name` the customer\'s WhatsApp name, `messages[0].from` their phone. Messages to QR-connected numbers are not forwarded. Answer 200 within 5 seconds; a failed delivery is not retried.\n\nAuthentication: the header you configured in Developer Tools (name and value), otherwise `X-Webhook-Key: <your API token>` when a CRM token is set.',
           requestBody: jsonBody(ref('MetaEnvelope'), {
             object: 'whatsapp_business_account',
@@ -460,7 +668,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       },
       messageStatus: {
         post: {
-          summary: 'Delivery status of a message you sent from a Meta Cloud number',
+          summary: 'CRM webhook · Delivery status of a message you sent from a Meta Cloud number',
           description: 'POSTed to your Webhook URL when Meta reports `sent`, `delivered`, `read` or `failed` for a message of a Meta Cloud number, unless statuses are turned off in Developer Tools. Same envelope as incoming messages, with `statuses` instead of `messages`; `statuses[0].id` is the `metaMessageId` returned when you sent it. A `failed` status carries Meta\'s `errors`.',
           requestBody: jsonBody(ref('MetaEnvelope'), {
             object: 'whatsapp_business_account',
@@ -481,7 +689,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       },
       clientSync: {
         post: {
-          summary: 'A new customer: create or find them in your CRM',
+          summary: 'CRM webhook · A new customer: create or find them in your CRM',
           description: 'Sent when a message goes to, or comes from, a phone that is new to the account. If a **CRM Base URL** and token are set in Developer Tools, Wakeel instead POSTs `{ "phone", "name" }` to `<CRM Base URL>/api/v1/integrations/provider/sync-contact` with `Authorization: Bearer <token>` and expects `{ "client_id": "...", "is_new": true|false }` back; the `client_id` is then stored on the conversation and sent with its tickets. Otherwise this event goes to the Webhook URL and your reply may carry `client_id` too.',
           requestBody: jsonBody(ref('Event'), { event: 'client.sync', data: { phone: '966500000000', name: 'Sara' } }),
           responses: { 200: jsonResponse('Optional: the customer\'s id in your system', { type: 'object', properties: { client_id: { type: 'string' }, is_new: { type: 'boolean' } } }) }
@@ -489,7 +697,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       },
       ticketSync: {
         post: {
-          summary: 'A ticket was opened, resolved or closed',
+          summary: 'CRM webhook · A ticket was opened, resolved or closed',
           description: 'Sent to the Webhook URL when a ticket changes state, with the conversation and customer it belongs to. `status` is `open`, `resolved` or `closed`. If your reply contains a ticket id, Wakeel keeps it as the ticket\'s `crmTicketId`.',
           requestBody: jsonBody(ref('Event'), {
             event: 'ticket.sync',
@@ -500,7 +708,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       },
       ticketRated: {
         post: {
-          summary: 'The customer rated a closed ticket',
+          summary: 'CRM webhook · The customer rated a closed ticket',
           description: 'Sent to the Webhook URL when the customer answers the rating request after a ticket is closed. `rating` is 1 to 5.',
           requestBody: jsonBody(ref('Event'), { event: 'ticket.rated', data: { ticket_id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b', thread_id: '66a1f2c3d4e5f67890123456', rating: 5 } }),
           responses: { 200: { description: 'Received' } }
@@ -517,6 +725,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
         Unauthorized: jsonResponse('Missing or invalid API key', ref('Error'), { error: 'Unauthorized: Invalid API Key' }),
         Forbidden: jsonResponse('Account disabled, feature not in the plan, or a number that is not yours', ref('Error'), { error: { code: 'CHANNEL_NOT_ALLOWED', message: 'You do not have access to this number' } }),
         NotFound: jsonResponse('Not found', ref('Error'), { error: { message: 'Not found' } }),
+        Conflict: jsonResponse('Not possible in the current state', ref('Error'), { error: { message: 'This endpoint is disabled. Turn it back on first.', code: 'ENDPOINT_DISABLED' } }),
         QuotaExceeded: jsonResponse('The plan\'s monthly message limit is reached', ref('Error'), { error: { message: 'Monthly message limit reached. Please upgrade your plan.' } }),
         RateLimited: {
           description: 'Too many requests to this recipient; retry after the seconds in Retry-After',
@@ -668,8 +877,133 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
         },
         Event: {
           type: 'object',
+          description: 'CRM webhook payload (older format)',
           properties: { event: { type: 'string', enum: ['client.sync', 'ticket.sync', 'ticket.rated'] }, data: { type: 'object', additionalProperties: true } },
           required: ['event', 'data']
+        },
+        WebhookEndpoint: {
+          type: 'object',
+          properties: {
+            id: OBJECT_ID,
+            url: { type: 'string', format: 'uri', example: 'https://agent.example.com/hooks/wakeel' },
+            description: { type: 'string' },
+            events: { type: 'array', items: { type: 'string', enum: ['*', ...WEBHOOK_EVENTS] }, example: ['*'] },
+            enabled: { type: 'boolean' },
+            secretHint: { type: ['string', 'null'], example: 'wsec_…x9Qa', description: 'Start and end of the secret, to recognise it' },
+            disabledAt: { ...DATE, type: ['string', 'null'] },
+            disabledReason: { type: ['string', 'null'], description: 'Turned off by the account, or why Wakeel disabled it' },
+            failureCount: { type: 'integer', description: 'Failed attempts in a row since the last success' },
+            failingSince: { ...DATE, type: ['string', 'null'] },
+            lastSuccessAt: { ...DATE, type: ['string', 'null'] },
+            lastFailureAt: { ...DATE, type: ['string', 'null'] },
+            lastError: { type: ['string', 'null'], example: 'HTTP 502' },
+            createdVia: { type: 'string', enum: ['DASHBOARD', 'API'] },
+            createdAt: DATE,
+            updatedAt: DATE
+          }
+        },
+        WebhookEndpointWithSecret: {
+          allOf: [ref('WebhookEndpoint'), { type: 'object', required: ['secret'], properties: { secret: { type: 'string', example: 'wsec_…', description: 'Signing secret, shown only in this answer' } } }]
+        },
+        WebhookDelivery: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', example: 'dlv_0a1b2c3d4e5f60718293a4b5', description: 'The X-Wakeel-Delivery header' },
+            eventId: { type: 'string', example: 'evt_5f1c2e9a7b3d4c6e8f0a1b2c' },
+            eventType: { type: 'string', example: 'message.received' },
+            status: { type: 'string', enum: ['PENDING', 'RETRYING', 'SUCCEEDED', 'FAILED'] },
+            attempts: { type: 'integer' },
+            lastStatusCode: { type: ['integer', 'null'], description: 'null: no HTTP answer (timeout, connection refused…)' },
+            lastError: { type: ['string', 'null'] },
+            lastResponse: { type: ['string', 'null'], description: 'Start of what the endpoint answered' },
+            lastDurationMs: { type: ['integer', 'null'] },
+            nextAttemptAt: { ...DATE, type: ['string', 'null'] },
+            deliveredAt: { ...DATE, type: ['string', 'null'] },
+            attemptLog: { type: 'array', items: { type: 'object', properties: { at: DATE, statusCode: { type: ['integer', 'null'] }, error: { type: ['string', 'null'] }, durationMs: { type: ['integer', 'null'] } } } },
+            createdAt: DATE,
+            payload: ref('WebhookEnvelope')
+          }
+        },
+        WebhookSendResult: {
+          type: 'object',
+          properties: {
+            deliveryId: { type: 'string' },
+            ok: { type: 'boolean', description: 'The endpoint answered 2xx' },
+            statusCode: { type: ['integer', 'null'] },
+            error: { type: ['string', 'null'], example: null },
+            durationMs: { type: ['integer', 'null'] },
+            response: { type: ['string', 'null'] }
+          }
+        },
+        WebhookEnvelope: {
+          type: 'object',
+          description: 'Every signed event',
+          required: ['id', 'type', 'created_at', 'account_id', 'data'],
+          properties: {
+            id: { type: 'string', example: 'evt_5f1c2e9a7b3d4c6e8f0a1b2c', description: 'Unique per event (the same event goes to every endpoint that takes it)' },
+            type: { type: 'string', enum: [...WEBHOOK_EVENTS, 'webhook.test'] },
+            created_at: DATE,
+            account_id: { type: 'string', description: 'The Wakeel account, for systems that serve several accounts' },
+            data: { type: 'object', additionalProperties: true }
+          }
+        },
+        WebhookChannel: {
+          type: 'object',
+          properties: {
+            id: { type: ['string', 'null'], description: 'Channel id (GET /api/v1/channels)' },
+            type: { type: ['string', 'null'], enum: ['whatsapp', 'whatsapp_qr', 'instagram', 'messenger', 'tiktok', 'webchat', null] },
+            name: { type: ['string', 'null'] }
+          }
+        },
+        WebhookContact: {
+          type: 'object',
+          properties: {
+            address: { type: 'string', description: 'The customer on this channel: phone on WhatsApp, `ig:<id>`, `fb:<id>`, `tt:<id>`, `web:<visitor>`', example: '966500000000' },
+            phone: { type: ['string', 'null'], description: 'Phone number when known (WhatsApp, or left on the website widget)' },
+            name: { type: ['string', 'null'] }
+          }
+        },
+        WebhookPerson: { type: ['object', 'null'], properties: { id: { type: 'string' }, name: { type: ['string', 'null'] } } },
+        MessageReceivedData: {
+          type: 'object',
+          properties: {
+            thread_id: { type: ['string', 'null'], description: 'Live Chat conversation; reply with POST /api/v1/chat/threads/{thread_id}/messages. null for QR numbers.' },
+            ticket_id: { type: ['string', 'null'] },
+            channel: ref('WebhookChannel'),
+            contact: ref('WebhookContact'),
+            message: {
+              type: 'object',
+              properties: {
+                id: { type: ['string', 'null'], description: 'Wakeel\'s message id' },
+                external_id: { type: ['string', 'null'], description: 'The platform\'s id (WhatsApp wamid, Instagram mid…)' },
+                type: { type: 'string', example: 'text', description: 'text, image, video, audio, document, sticker, location, interactive, contacts, unsupported' },
+                text: { type: ['string', 'null'], description: 'The text, a media caption, or the title of the button / list row chosen' },
+                media_url: { type: ['string', 'null'], description: 'Full URL of the file; send your API key (Authorization: Bearer) to download it' },
+                mime_type: { type: ['string', 'null'] },
+                interactive_id: { type: ['string', 'null'], description: 'Id of the button / list row chosen' },
+                location: { type: ['object', 'null'], properties: { latitude: { type: 'number' }, longitude: { type: 'number' }, name: { type: ['string', 'null'] }, address: { type: ['string', 'null'] } } },
+                timestamp: DATE
+              }
+            },
+            assignee: { ...ref('WebhookPerson'), description: 'Who has the conversation now; null = nobody' },
+            flow_handled: { type: 'boolean', description: 'A Wakeel flow already answered this message' }
+          }
+        },
+        ConversationEventData: {
+          type: 'object',
+          properties: {
+            thread_id: { type: 'string' },
+            ticket: { type: 'object', properties: { id: UUID, number: { type: ['string', 'null'], example: '#TK-0042' }, status: { type: 'string', enum: ['open', 'pending', 'resolved', 'closed'] }, subject: { type: ['string', 'null'] } } },
+            channel: ref('WebhookChannel'),
+            contact: ref('WebhookContact'),
+            assignee: { ...ref('WebhookPerson'), description: 'Who has it now; null = nobody (or, on conversation.assigned, a team)' },
+            team: { type: ['object', 'null'], properties: { id: { type: 'string' }, name: { type: ['string', 'null'] } }, description: 'The team that owns the channel' },
+            via: { type: 'string', enum: ['routing', 'manual', 'self', 'open', 'reply', 'flow', 'api'], description: 'conversation.assigned / unassigned: how' },
+            previous_assignee: { ...ref('WebhookPerson'), description: 'conversation.unassigned: who had it' },
+            closed_by: { type: 'string', enum: ['agent', 'api', 'auto', 'system'], description: 'conversation.closed' },
+            resolution: { type: ['string', 'null'], description: 'conversation.closed: what the person wrote when closing' },
+            reopened_by: { type: 'string', enum: ['customer', 'agent', 'api', 'system'], description: 'conversation.reopened' }
+          }
         }
       }
     }

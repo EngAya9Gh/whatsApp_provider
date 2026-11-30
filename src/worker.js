@@ -19,7 +19,9 @@ const start = async () => {
 
     workers = [
       require('./workers/meta.webhook.worker').worker,
-      require('./workers/meta.campaign.worker').worker
+      require('./workers/meta.campaign.worker').worker,
+      // Signed webhooks to the account's endpoints (retries over ~17 hours)
+      require('./modules/webhooks/webhook.delivery').start()
     ].filter(Boolean);
     require('./services/ticketScheduler').start();
     require('./services/campaignBillingScheduler').start();
@@ -28,7 +30,7 @@ const start = async () => {
     require('./services/alertScheduler').start();
     require('./services/paymentScheduler').start();
     require('./modules/campaign/campaign.dispatcher').start();
-    logger.info('[Worker] Running: Meta webhooks, Meta campaigns (in waves), ticket auto-close, campaign refunds');
+    logger.info('[Worker] Running: Meta webhooks, signed webhooks, Meta campaigns (in waves), ticket auto-close, campaign refunds');
   } catch (error) {
     console.error('WORKER CRASH:', error);
     process.exit(1);

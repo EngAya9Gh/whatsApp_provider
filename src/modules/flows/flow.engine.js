@@ -354,7 +354,12 @@ class FlowEngine {
         logger.warn(`[FlowEngine] Could not hand to agent ${d.agentId} (${err.message}), using the team's routing`);
       }
     }
-    if (!assigned) await routingService.autoAssignTicket(ctx.tenantId, ticket);
+    if (!assigned) {
+      const routed = await routingService.autoAssignTicket(ctx.tenantId, ticket);
+      // Nobody could take it yet (team routing set to manual, everyone off shift): the conversation is the
+      // team's now, so the signed webhooks still say a human side has it (conversation.assigned with a team)
+      if (!routed) await require('../webhooks/webhook.events').conversationAssigned(ctx.tenantId, ticket, { via: 'flow' });
+    }
     try {
       const socketService = require('../../services/socket.service');
       socketService.emitToTenant(ctx.tenantId, 'ticket_updated', { ticketId: ticket.id, threadId: ctx.threadId, status: 'OPEN' });

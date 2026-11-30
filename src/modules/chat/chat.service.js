@@ -699,6 +699,12 @@ class ChatService {
       // WhatsApp flow of this channel
       const flowHandled = flowWillHandle ? await flowEngine.handleInbound(tenantId, channelId, thread, flowInput) : false;
 
+      // Signed webhooks (modules/webhooks): message.received, from every Live Chat channel. Not for an
+      // answer to the rating request: Wakeel takes it as the rating.
+      if (!ratingValue) {
+        await require('../webhooks/webhook.events').messageReceived(tenantId, { channelId, thread, chatMessage, message, ticketId, flowHandled });
+      }
+
       // Outside the channel's working hours → automatic away reply (not for rating replies, not when a flow answered)
       if (!ratingValue && !flowHandled) {
         const hoursService = require('../workforce/hours.service');

@@ -2,19 +2,24 @@
   <div class="developer-tools p-6 md:p-8 font-sans text-slate-800" :class="{ 'rtl-mode': isAr }">
     <div class="mb-8">
       <h2 class="text-3xl font-extrabold text-slate-900 tracking-tight mb-2">{{ isAr ? 'أدوات المطورين' : 'Developer Tools' }}</h2>
-      <p class="text-slate-500 font-medium text-lg">{{ isAr ? 'إدارة الـ Webhooks لربط رسائل واتساب مع أنظمتك الخاصة (مثل CRM و ERP).' : 'Manage Webhooks to integrate WhatsApp messages with your internal systems (CRM, ERP, etc).' }}</p>
+      <p class="text-slate-500 font-medium text-lg">{{ isAr ? 'إدارة الـ Webhooks لربط رسائل عملائك وأحداث المحادثات مع أنظمتك الخاصة (CRM و ERP وبوتات الذكاء الاصطناعي).' : 'Manage webhooks to connect customer messages and conversation events to your own systems (CRM, ERP, AI agents).' }}</p>
     </div>
 
     <!-- Webhook Settings Card -->
     <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
       <!-- Tabs header -->
       <div class="flex border-b border-slate-100 bg-slate-50/50">
-        <button class="flex-1 py-4 px-6 text-center font-bold text-[#FF6600] border-b-2 border-[#FF6600] bg-white">
-          {{ isAr ? 'الويب هوك (Webhooks)' : 'Webhooks' }}
+        <button type="button" @click="tab = 'signed'" class="flex-1 py-4 px-6 text-center font-bold border-0 border-b-2 cursor-pointer transition-colors" :class="tab === 'signed' ? 'text-[#FF6600] border-[#FF6600] bg-white' : 'text-slate-500 border-transparent bg-transparent'">
+          {{ isAr ? 'Webhooks موقّعة (كل القنوات)' : 'Signed webhooks (all channels)' }}
+        </button>
+        <button type="button" @click="tab = 'crm'" class="flex-1 py-4 px-6 text-center font-bold border-0 border-b-2 cursor-pointer transition-colors" :class="tab === 'crm' ? 'text-[#FF6600] border-[#FF6600] bg-white' : 'text-slate-500 border-transparent bg-transparent'">
+          {{ isAr ? 'ويب هوك الـ CRM (الصيغة القديمة)' : 'CRM webhook (older format)' }}
         </button>
       </div>
 
-      <form @submit.prevent="saveSettings" class="p-6 space-y-8">
+      <WebhookEndpoints v-if="tab === 'signed'" />
+
+      <form v-else @submit.prevent="saveSettings" class="p-6 space-y-8">
         
         <!-- Endpoint URL -->
         <div>
@@ -141,9 +146,14 @@
 import { ref, onMounted, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import axios from 'axios'
+import { useRoute } from 'vue-router'
+import WebhookEndpoints from '../components/developer/WebhookEndpoints.vue'
 
 const { locale } = useI18n()
 const isAr = computed(() => locale.value === 'ar')
+const route = useRoute()
+// Signed webhooks first; the older CRM webhook keeps its own tab (?tab=crm)
+const tab = ref(route.query.tab === 'crm' ? 'crm' : 'signed')
 
 const loading = ref(false)
 const saved = ref(false)

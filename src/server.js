@@ -56,6 +56,8 @@ const startServer = async () => {
       // (scheduled or unfinished campaigns, retries) continue right away
       require('./workers/meta.webhook.worker');
       require('./workers/meta.campaign.worker');
+      // Signed webhooks to the account's endpoints (retries over ~17 hours)
+      require('./modules/webhooks/webhook.delivery').start();
       // Ticket inactivity auto-close scheduler
       require('./services/ticketScheduler').start();
       // Campaign completion + refunds of failed messages
@@ -95,6 +97,7 @@ const shutdown = () => {
     require('./services/paymentScheduler').stop();
     require('./services/chatWake').stop();
     if (runsBackground) require('./modules/campaign/campaign.dispatcher').stop();
+    if (runsBackground) require('./modules/webhooks/webhook.delivery').stop();
   } catch (e) {}
 
   server.close(() => {

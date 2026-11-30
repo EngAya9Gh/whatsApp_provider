@@ -245,6 +245,7 @@ import { connectSocket } from './services/realtime'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import axios from 'axios'
+import Swal from 'sweetalert2'
 import { setLanguage } from './i18n'
 import GlobalMetaSelector from './components/GlobalMetaSelector.vue'
 
@@ -337,6 +338,21 @@ const startTeamBadge = () => {
   const myKey = tenant.value?.isSubUser ? tenant.value?.subUser?.id : 'owner'
   const socket = connectSocket()
   socket.on('team_unread', ({ total }) => { teamUnread.value = total })
+  // Wakeel turned off a signed-webhook endpoint that kept failing: tell the owner
+  socket.on('webhook_endpoint_disabled', (e) => {
+    if (tenant.value?.isSubUser) return
+    const ar = locale.value === 'ar'
+    Swal.fire({
+      toast: true,
+      position: 'top-end',
+      icon: 'warning',
+      timer: 20000,
+      showConfirmButton: true,
+      confirmButtonText: ar ? 'عرض' : 'Open',
+      title: ar ? 'أُوقف رابط Webhook' : 'A webhook endpoint was disabled',
+      text: ar ? `${e.url} فشل باستمرار أكثر من 24 ساعة` : `${e.url} kept failing for more than 24 hours`
+    }).then(r => { if (r.isConfirmed) router.push('/developer') })
+  })
   socket.on('team_message', (m) => {
     if (m.senderKey === myKey) return
     // The open conversation marks itself read; refresh shortly after either way

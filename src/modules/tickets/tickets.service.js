@@ -2,6 +2,8 @@ const { LIVE_CHAT_PROVIDERS } = require('../channels/channel.kinds');
 const prisma = require('../../config/prisma');
 const logger = require('../../utils/logger');
 const webhookService = require('../webhook/webhook.service');
+// Signed public webhooks (conversation.assigned / unassigned / closed / reopened); the CRM webhook above is separate
+const webhookEvents = require('../webhooks/webhook.events');
 const { withLock } = require('../../utils/keyLock');
 
 const ACTIVE_STATUSES = ['OPEN', 'PENDING'];
@@ -239,6 +241,12 @@ class TicketsService {
       await ChatMessage.updateMany(query, { $set: { ticketId: ticket.id } });
     }
 
+    // Given a person at opening (by hand, or a flow's hand-off to one agent); routing sends its own event
+    if (assignedToId) {
+      const via = !manual ? 'flow' : actor?.api ? 'api' : actor?.key === assignedToId ? 'self' : 'manual';
+      await webhookEvents.conversationAssigned(tenantId, ticket, { via });
+    }
+
     if (manual) {
       const assignee = await this._memberName(tenantId, ticket.assignedToId);
       await this._note(tenantId, ticket, `🎫 فتح ${actorName(actor)} التذكرة ${ticket.ticketNumber}` +
@@ -311,6 +319,7 @@ class TicketsService {
 
     await this._crmSync(tenantId, updated, { status: 'open', description: 'تمت إعادة فتح التذكرة' });
     emit(tenantId, 'ticket_updated', ticketEvent(updated));
+    await webhookEvents.conversationReopened(tenantId, updated, { by: byCustomer ? 'customer' : webhookEvents.actorSource(actor) });
     return updated;
   }
 
@@ -335,7 +344,8 @@ class TicketsService {
     if ((ticket.assignedToId || null) === targetId) return ticket;
 
     const updated = await prisma.ticket.update({ where: { id: ticket.id }, data: { assignedToId: targetId } });
-    if (assignee) await this.stampAssigned(ticket.id, via || (actor?.key === assignee.id ? 'SELF' : actor ? 'MANUAL' : 'FLOW'));
+    const how = via || (assignee && actor?.key === assignee.id ? 'SELF' : actor ? 'MANUAL' : 'FLOW');
+    if (assignee) await this.stampAssigned(ticket.id, how);
     await this._note(tenantId, updated, assignee
       ? (actor?.key === assignee.id ? `👤 استلم ${assignee.name} التذكرة ${updated.ticketNumber}` : `👤 أسند ${actorName(actor)} التذكرة ${updated.ticketNumber} إلى ${assignee.name}`)
       : `👤 أزال ${actorName(actor)} الإسناد عن التذكرة ${updated.ticketNumber}`);
@@ -354,6 +364,9 @@ class TicketsService {
     }
 
     emit(tenantId, 'ticket_updated', ticketEvent(updated));
+    const eventVia = actor?.api ? 'api' : how;
+    if (assignee) await webhookEvents.conversationAssigned(tenantId, updated, { via: eventVia });
+    else await webhookEvents.conversationUnassigned(tenantId, updated, { previousAssigneeId: ticket.assignedToId, via: eventVia });
     return updated;
   }
 
@@ -383,6 +396,7 @@ class TicketsService {
       ? `👤 استلم ${member.name} التذكرة ${ticket.ticketNumber} بأول رد`
       : `👤 استلم ${member.name} التذكرة ${ticket.ticketNumber} عند فتح المحادثة`);
     emit(tenantId, 'ticket_updated', ticketEvent(ticket));
+    await webhookEvents.conversationAssigned(tenantId, ticket, { via });
     return { claimed: true, ticket, assignee: { id: member.id, name: member.name } };
   }
 
@@ -502,6 +516,7 @@ class TicketsService {
       ].filter(Boolean).join('\n'));
 
       emit(tenantId, 'ticket_updated', ticketEvent(updated));
+      await webhookEvents.conversationClosed(tenantId, updated, { by: auto ? 'auto' : webhookEvents.actorSource(actor), resolution: resolution || null });
       this._afterClose(tenantId, updated, { description: resolution || 'تم حل المشكلة' });
       return { ...updated, ratingRequest: rating };
     });

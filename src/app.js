@@ -84,6 +84,8 @@ app.use('/api/v1/social', require('./modules/social/social.routes'));
 app.use('/api/v1/tiktok', require('./modules/tiktok/tiktok.routes'));
 app.use('/api/v1/integrations/google', require('./modules/integrations/google.routes'));
 app.use('/api/v1/payments', require('./modules/payments/payment.routes'));
+// Signed webhooks for the account's own systems and partners (message.received, conversation.*)
+app.use('/api/v1/webhooks', require('./modules/webhooks/webhooks.routes'));
 
 // The public API reference: /api/docs (interactive page) and /api/openapi.json
 app.use('/api', require('./docs/docs.routes'));

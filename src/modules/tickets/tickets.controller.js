@@ -6,9 +6,10 @@ const logger = require('../../utils/logger');
 const STATUSES = ['OPEN', 'PENDING', 'RESOLVED', 'CLOSED'];
 
 /** Who is acting: a team member, or the account owner */
+// api: the request came with an API key (the signed webhooks say "api" instead of "manual" / "agent")
 const actorOf = (req) => (req.isSubUser
   ? { key: req.subUser.id, name: req.subUser.name || 'موظف' }
-  : { key: 'owner', name: 'مدير الحساب' });
+  : { key: 'owner', name: 'مدير الحساب', ...(req.isApiKey && { api: true }) });
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
