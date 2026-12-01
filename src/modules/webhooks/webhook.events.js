@@ -10,6 +10,9 @@
 //   conversation.unassigned  the person was removed from it
 //   conversation.closed      its ticket was closed (by a person, automatically, or the API)
 //   conversation.reopened    its ticket was reopened (the customer wrote again, a person, or the API)
+//   payment.paid             the gateway confirmed a payment link was paid in full (payments/payment.service)
+//   payment.expired          a payment link ran out unpaid
+//   payment.canceled         the team withdrew an unpaid payment link
 //
 // publish() never throws and costs one indexed MongoDB read when the tenant has no endpoint for the event;
 // the data of the event (a function) is only built when someone receives it.
@@ -18,7 +21,8 @@ const mongoose = require('mongoose');
 const logger = require('../../utils/logger');
 const { phoneOf } = require('../channels/channel.kinds');
 
-const EVENT_TYPES = ['message.received', 'conversation.assigned', 'conversation.unassigned', 'conversation.closed', 'conversation.reopened'];
+const PAYMENT_EVENTS = { paid: 'payment.paid', expired: 'payment.expired', canceled: 'payment.canceled' };
+const EVENT_TYPES = ['message.received', 'conversation.assigned', 'conversation.unassigned', 'conversation.closed', 'conversation.reopened', ...Object.values(PAYMENT_EVENTS)];
 const TEST_EVENT = 'webhook.test';
 const CHANNEL_TYPES = { META_CLOUD: 'whatsapp', BAILEYS: 'whatsapp_qr', WEBCHAT: 'webchat', MESSENGER: 'messenger', INSTAGRAM: 'instagram', TIKTOK: 'tiktok' };
 const CHANNEL_FIELDS = { id: true, name: true, providerType: true, phoneNumber: true, displayPhoneNumber: true };
@@ -273,8 +277,52 @@ function conversationReopened(tenantId, ticket, { by = 'agent' } = {}) {
   return publish(tenantId, 'conversation.reopened', () => conversationData(tenantId, ticket, { reopened_by: by }));
 }
 
+// ─── payment.* ─────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A payment link sent from Live Chat changed status (payment.service _announce: once per change, and only
+ * after the gateway itself confirmed it). link: the PaymentLink after the change. Other statuses send nothing.
+ */
+function paymentChanged(tenantId, link) {
+  const type = PAYMENT_EVENTS[link?.status];
+  if (!type) return Promise.resolve(null);
+  return publish(tenantId, type, async () => {
+    const prisma = require('../../config/prisma');
+    const ChatThread = require('../../models/mongo/ChatThread');
+    const { toMinor } = require('../payments/payment.gateways');
+    const thread = await ChatThread.findById(link.threadId).select('channelId contactPhone contactName').lean().catch(() => null);
+    const channel = thread?.channelId
+      ? await prisma.whatsAppChannel.findUnique({ where: { id: thread.channelId }, select: CHANNEL_FIELDS }).catch(() => null)
+      : null;
+    const iso = (d) => (d ? new Date(d).toISOString() : null);
+    return {
+      payment: {
+        id: String(link._id),
+        reference: link.reference || null,
+        status: link.status,
+        amount: link.amount,
+        amount_minor: toMinor(link.amount, link.currency),
+        currency: link.currency,
+        description: link.description,
+        provider: link.provider,
+        provider_invoice_id: link.providerId || null,
+        live: !!link.live,
+        url: link.url || null,
+        created_at: iso(link.createdAt),
+        expires_at: iso(link.expiresAt),
+        paid_at: iso(link.paidAt),
+        sent_by: link.createdByName || null
+      },
+      thread_id: link.threadId ? String(link.threadId) : null,
+      channel: channelInfo(channel, thread?.channelId || null),
+      contact: contactInfo(thread, channel)
+    };
+  });
+}
+
 module.exports = {
   EVENT_TYPES,
+  PAYMENT_EVENTS,
   TEST_EVENT,
   CHANNEL_TYPES,
   buildEvent,
@@ -287,5 +335,6 @@ module.exports = {
   conversationAssigned,
   conversationUnassigned,
   conversationClosed,
-  conversationReopened
+  conversationReopened,
+  paymentChanged
 };

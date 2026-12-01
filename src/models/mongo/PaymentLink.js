@@ -14,6 +14,7 @@ const PaymentLinkSchema = new mongoose.Schema({
   amount: { type: Number, required: true }, // in the currency's main unit (250.5 = 250.50 SAR)
   currency: { type: String, required: true },
   description: { type: String, required: true },
+  reference: { type: String, default: null }, // the order number in the business's own system (optional, never shown to the customer)
   lang: { type: String, enum: ['ar', 'en'], default: 'ar' },
   status: {
     type: String,

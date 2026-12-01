@@ -130,6 +130,13 @@ inject(fromRoot('src/modules/webhook/webhook.service'), { syncCrmContact: async 
 inject(fromRoot('src/modules/tickets/tickets.service'), { getActiveTicket: async () => null });
 inject(fromRoot('src/services/socket.service'), { emitToTenant: (tenantId, name, data) => events.push({ name, data }) });
 inject(fromRoot('src/config/redis'), { redisClient: { status: 'end' } });
+// The public webhooks (payment.paid / expired / canceled for the business's own system): what was published
+const published = [];
+const noEvent = async () => null;
+inject(fromRoot('src/modules/webhooks/webhook.events'), {
+  paymentChanged: async (tenantId, link) => { published.push({ tenantId, status: link.status, reference: link.reference, id: String(link._id) }); },
+  messageReceived: noEvent, conversationAssigned: noEvent, conversationUnassigned: noEvent, conversationClosed: noEvent, conversationReopened: noEvent
+});
 
 // ── The gateways: what they were asked, and what they answer ──
 const calls = [];
@@ -172,7 +179,7 @@ const TAP_KEY = fakeKey('sk', 'test', 'WakeelTapExampleKey0001');
 beforeEach(() => {
   for (const c of [gateways, links, messages]) c.rows.length = 0;
   threads = [{ _id: new mongoose.Types.ObjectId(), tenantId: 'T', channelId: 'wa', contactName: 'محمد', contactPhone: '966500000001', lastInboundAt: new Date() }];
-  sends.length = 0; events.length = 0; calls.length = 0;
+  sends.length = 0; events.length = 0; calls.length = 0; published.length = 0;
   invoices = {};
   rejectKey = false;
   failSend = false;
@@ -278,6 +285,37 @@ test('paid: the gateway is asked again, the chat updates, one team note and one 
   await payments.webhook('moyasar', { type: 'payment_paid', data: { id: 'pay_1', invoice_id: id } });
   assert.strictEqual(messages.rows.filter(m => m.source === 'PAYMENT').length, 1);
   assert.strictEqual(sends.filter(s => s.name === 'text').length, 1);
+});
+
+test('the business\'s own system hears of a payment once, with its order number, only after the gateway confirmed it', async () => {
+  await connectMoyasar();
+  await assert.rejects(payments.createLink('T', threadId(), { amount: 10, description: 'x', reference: 'R'.repeat(101) }), /order number/);
+  const { link } = await payments.createLink('T', threadId(), { amount: 249, description: 'Abaya', reference: '  10452 ' });
+  assert.strictEqual(link.reference, '10452');
+  const id = lastLink().providerId;
+
+  // A notification while the gateway still says unpaid publishes nothing
+  await payments.notify(link.id);
+  assert.deepStrictEqual(published, []);
+
+  // A payment of another amount is not a payment
+  pay(id, { amount: 100 });
+  lastLink().checkedAt = null;
+  await payments.notify(link.id);
+  assert.deepStrictEqual(published, []);
+
+  pay(id, { amount: 24900 });
+  lastLink().checkedAt = null;
+  await payments.notify(link.id);
+  await payments.webhook('moyasar', { id });
+  await payments.refresh('T', link.id);
+  assert.deepStrictEqual(published, [{ tenantId: 'T', status: 'paid', reference: '10452', id: link.id }]);
+
+  // Canceled and expired links are told too; a link without an order number has reference null
+  const second = (await payments.createLink('T', threadId(), { amount: 50, description: 'Deposit' })).link;
+  await payments.cancel('T', second.id, threadId());
+  assert.deepStrictEqual(published.at(-1), { tenantId: 'T', status: 'canceled', reference: null, id: second.id });
+  assert.strictEqual(published.length, 2);
 });
 
 test('a payment of another amount or currency is not marked paid; the receipt respects the setting and the 24 hours', async () => {

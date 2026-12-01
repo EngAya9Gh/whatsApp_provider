@@ -362,6 +362,38 @@ test('conversation.closed and conversation.reopened: who did it, the resolution,
   assert.strictEqual((await lastEvent(all.id, 'conversation.reopened')).data.reopened_by, 'agent');
 });
 
+test('payment.paid / expired / canceled: the link, its order number, the conversation and the customer', { skip }, async () => {
+  const PaymentLink = require(fromRoot('src/models/mongo/PaymentLink'));
+  await meta('966500000040', 'أبغى أطلب العباية');
+  const thread = await ChatThread.findOne({ tenantId: T, contactPhone: '966500000040' }).lean();
+  const link = (await PaymentLink.create({
+    tenantId: T, threadId: thread._id, provider: 'moyasar', providerId: 'inv-wh-1', live: true, url: 'https://checkout.example.com/inv-wh-1',
+    amount: 249.5, currency: 'SAR', description: 'عباية سوداء', reference: '10452', status: 'paid',
+    createdByName: 'Ahmed', expiresAt: new Date(Date.now() + 3 * 86400000), paidAt: new Date('2026-11-30T09:42:10Z')
+  })).toObject();
+
+  await events.paymentChanged(T, link);
+  const evt = await lastEvent(all.id, 'payment.paid');
+  assert.strictEqual(evt.type, 'payment.paid');
+  assert.deepStrictEqual(
+    [evt.data.payment.reference, evt.data.payment.status, evt.data.payment.amount, evt.data.payment.amount_minor, evt.data.payment.currency],
+    ['10452', 'paid', 249.5, 24950, 'SAR']
+  );
+  assert.deepStrictEqual([evt.data.payment.provider, evt.data.payment.provider_invoice_id, evt.data.payment.live, evt.data.payment.sent_by], ['moyasar', 'inv-wh-1', true, 'Ahmed']);
+  assert.strictEqual(evt.data.payment.paid_at, '2026-11-30T09:42:10.000Z');
+  assert.strictEqual(evt.data.thread_id, String(thread._id));
+  assert.deepStrictEqual(evt.data.channel, { id: 'ch1', type: 'whatsapp', name: 'Sales' });
+  assert.strictEqual(evt.data.contact.phone, '966500000040');
+  // An endpoint for messages only is not told
+  assert.strictEqual(await lastEvent(onlyMessages.id, 'payment.paid'), undefined);
+
+  await events.paymentChanged(T, { ...link, status: 'expired', paidAt: null });
+  assert.strictEqual((await lastEvent(all.id, 'payment.expired')).data.payment.status, 'expired');
+  // Statuses that are not an event (still pending, a failed attempt) send nothing
+  assert.strictEqual(await events.paymentChanged(T, { ...link, status: 'failed' }), null);
+  assert.strictEqual(await events.paymentChanged(T, { ...link, status: 'pending' }), null);
+});
+
 // ── Delivery ──
 
 test('delivery: signed POST with the event and delivery headers; 2xx = delivered and logged', { skip }, async () => {

@@ -74,6 +74,7 @@
                 </div>
                 <label class="qm-label">{{ isAr ? 'مقابل شو؟' : 'What is it for?' }}</label>
                 <input v-model="pay.description" maxlength="200" class="qm-input" dir="auto" :placeholder="isAr ? 'مثال: عباية سوداء مقاس 54 + توصيل' : 'e.g. Black abaya size 54 + delivery'" />
+                <input v-model="pay.reference" maxlength="100" class="qm-input" dir="auto" autocomplete="off" :placeholder="isAr ? 'رقم الطلب بمتجرك (اختياري، ما بيشوفه العميل)' : 'Order number in your shop (optional, not shown to the customer)'" />
                 <label class="qm-label">{{ isAr ? 'صالح لمدة' : 'Valid for' }}</label>
                 <div class="qm-chips">
                   <button v-for="h in PAY_HOURS" :key="h.hours" type="button" :class="{ on: pay.hours === h.hours }" @click="pay.hours = h.hours">{{ isAr ? h.ar : h.en }}</button>
@@ -312,7 +313,7 @@ function pick(key) {
   error.value = ''
   meetingDone.value = null
   paymentDone.value = null
-  if (key === 'payment') Object.assign(pay, { amount: '', description: '', hours: 72, lang: props.isAr ? 'ar' : 'en', note: '' })
+  if (key === 'payment') Object.assign(pay, { amount: '', description: '', reference: '', hours: 72, lang: props.isAr ? 'ar' : 'en', note: '' })
   if (key === 'meeting') resetMeeting()
   if (key === 'question') Object.assign(question, { body: '', options: ['', ''], listLabel: '' })
   if (key === 'link') Object.assign(link, { body: '', url: '', text: t('فتح الرابط', 'Open the link') })
@@ -331,7 +332,7 @@ const PAY_HOURS = [
   { hours: 72, ar: '3 أيام', en: '3 days' },
   { hours: 168, ar: 'أسبوع', en: '1 week' }
 ]
-const pay = reactive({ amount: '', description: '', hours: 72, lang: 'ar', note: '' })
+const pay = reactive({ amount: '', description: '', reference: '', hours: 72, lang: 'ar', note: '' })
 const paymentDone = ref(null)
 const amountInput = ref(null)
 const DECIMALS = { KWD: 3, BHD: 3, OMR: 3, JOD: 3 }
@@ -577,6 +578,7 @@ async function submit() {
       const sent = (await axios.post(`/api/v1/chat/threads/${props.threadId}/payment-links`, {
         amount: payAmount.value,
         description: pay.description.trim(),
+        reference: pay.reference.trim() || undefined,
         note: pay.note.trim() || undefined,
         expiresInHours: pay.hours,
         lang: pay.lang

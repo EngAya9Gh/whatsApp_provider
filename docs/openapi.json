@@ -3,7 +3,7 @@
   "info": {
     "title": "Wakeel API",
     "version": "1.0.0",
-    "description": "Wakeel's API lets your own system (CRM, ERP, online shop, custom app) send WhatsApp messages, run OTP\nverification, read and answer the conversations of your inbox, keep contacts in sync and follow tickets.\n\nواجهة وكيل تتيح لنظامك (CRM أو ERP أو متجر أو تطبيق) إرسال رسائل واتساب، والتحقق برمز OTP، وقراءة محادثات\nصندوق الوارد والرد عليها، ومزامنة جهات الاتصال، ومتابعة التذاكر.\n\n## Authentication\nCreate a key on the dashboard page **API Keys**. Send it with every request:\n\n```\nAuthorization: Bearer sk_your_api_key\n```\n\nA key acts as the account owner: it reaches every number and every conversation of the account. Keep it on\nyour server, never in a browser or mobile app. A dashboard login token (JWT) is accepted on the same\nendpoints, with that person's permissions.\n\n## Numbers (channels)\nAn account can have several numbers: QR-connected numbers (the WhatsApp app scanned a code) and Meta Cloud\nAPI numbers. `GET /api/v1/channels` lists them. Sending endpoints take an optional `channelId`; without it,\nthe message goes out from the QR-connected number. Meta Cloud numbers must be named with `channelId`.\n\n## Responses and errors\nSuccess answers are JSON with `\"success\": true`. Failures carry an HTTP status and one of two bodies:\n`{\"error\": {\"message\": \"...\", \"code\": \"...\"}}` (the `code` is present for some cases, e.g.\n`REPLY_WINDOW_CLOSED`, `CHANNEL_NOT_ALLOWED`), or `{\"error\": \"...\"}` for field validation.\n\n| Status | Meaning |\n|---|---|\n| 400 | A field is missing or invalid, or the action is not possible now |\n| 401 | Missing or invalid key |\n| 402 | The plan's monthly message limit is reached |\n| 403 | The account is disabled, the feature is not in the plan, or the number is not yours |\n| 404 | Not found |\n| 429 | Rate limit: 30 messages per minute to one recipient; 3 OTPs per 15 minutes to one phone. Headers X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After say when to retry |\n\n## Webhooks (Wakeel calling you)\nThere are two kinds. New integrations (AI agents, CRMs, help desks) should use the **signed webhooks**.\n\n### Signed webhooks\nOne format for every channel: WhatsApp (Meta Cloud and QR numbers), Instagram, Messenger, TikTok and the\nwebsite widget. Register an HTTPS endpoint on **Developer Tools → Signed webhooks**, or from your own system\nwith an API key (`POST /api/v1/webhooks`, tag **Webhooks** below). The answer shows the endpoint's signing\n`secret` **once**: store it.\n\n| Event | Sent when |\n|---|---|\n| `message.received` | A customer sent a message, on any channel |\n| `conversation.assigned` | A person has the conversation now (a human took over): the team's routing, assigned by hand, taken by an agent, a flow's hand-off, or the API. From a flow's hand-off to a team nobody could take yet, `assignee` is null and `team` is set |\n| `conversation.unassigned` | The person was removed from the conversation |\n| `conversation.closed` | Its ticket was closed (by a person, automatically after silence, or the API) |\n| `conversation.reopened` | Its ticket was reopened (the customer wrote again, a person, or the API) |\n| `webhook.test` | You pressed \"Send test\" (or called `POST /api/v1/webhooks/{id}/test`) |\n\nEvery call is a `POST` with a JSON body in the same envelope:\n\n```json\n{\n  \"id\": \"evt_5f1c2e9a7b3d4c6e8f0a1b2c\",\n  \"type\": \"message.received\",\n  \"created_at\": \"2026-11-30T09:30:00.000Z\",\n  \"account_id\": \"<your account id>\",\n  \"data\": { \"...\": \"depends on the type, see Webhooks at the end of this page\" }\n}\n```\n\nHeaders: `X-Wakeel-Event` (the type), `X-Wakeel-Delivery` (one id per event and endpoint, the same on\nevery retry: skip a delivery you already handled), and `X-Wakeel-Signature`.\n\n**Verify the signature.** `X-Wakeel-Signature: t=<unix seconds>,v1=<hex>` where the hex is\nHMAC-SHA256 of `\"<t>.<raw body>\"` with your secret. Compute it over the raw body exactly as received (not\nre-serialised JSON), compare in constant time with every `v1` (after a secret rotation there are two, for\n24 hours), and refuse a `t` older than 5 minutes.\n\n```js\n// Node.js (Express): app.post('/wakeel', express.raw({ type: 'application/json' }), handler)\nconst crypto = require('crypto');\nfunction isFromWakeel(req, secret) {\n  const header = req.get('X-Wakeel-Signature') || '';\n  const t = (header.match(/t=(\\d+)/) || [])[1];\n  const sigs = [...header.matchAll(/v1=([0-9a-f]{64})/g)].map(m => m[1]);\n  if (!t || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;\n  const expected = crypto.createHmac('sha256', secret).update(t + '.' + req.body.toString('utf8')).digest('hex');\n  return sigs.some(s => crypto.timingSafeEqual(Buffer.from(s, 'hex'), Buffer.from(expected, 'hex')));\n}\n```\n\n```php\n// PHP\n$body = file_get_contents('php://input');\npreg_match('/t=(\\d+)/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $t);\npreg_match_all('/v1=([0-9a-f]{64})/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $v1);\n$expected = hash_hmac('sha256', ($t[1] ?? '') . '.' . $body, $secret);\n$valid = isset($t[1]) && abs(time() - (int) $t[1]) <= 300\n  && count(array_filter($v1[1], fn ($s) => hash_equals($expected, $s))) > 0;\n```\n\n```python\n# Python (Flask: body = request.get_data())\nimport hmac, hashlib, re, time\ndef is_from_wakeel(header, body, secret):\n    t = re.search(r\"t=(\\d+)\", header or \"\")\n    if not t or abs(time.time() - int(t.group(1))) > 300:\n        return False\n    expected = hmac.new(secret.encode(), t.group(1).encode() + b\".\" + body, hashlib.sha256).hexdigest()\n    return any(hmac.compare_digest(expected, s) for s in re.findall(r\"v1=([0-9a-f]{64})\", header))\n```\n\n**Answer fast, retries.** Answer with any `2xx` within 10 seconds (queue the work and answer first).\nAnything else (another status, a timeout, a refused connection) is retried after 1 min, 5 min, 30 min,\n2 h, 5 h and 10 h: 7 attempts over about 17.5 hours. Events are not guaranteed to arrive in order: use\n`created_at`. Every delivery and its attempts are kept 30 days (`GET /api/v1/webhooks/{id}/deliveries`),\nand one can be sent again (`…/resend`). An endpoint that keeps failing for more than 24 hours (20 failed\nattempts or more in a row) is **disabled**: the dashboard shows why; turn it back on with\n`PATCH /api/v1/webhooks/{id}` `{\"enabled\": true}`.\n\n**Replying.** With `data.thread_id`: `POST /api/v1/chat/threads/{thread_id}/messages` (any channel of Live\nChat). Messages to a QR number have no conversation in Wakeel (`thread_id` is null): send with\n`POST /api/v1/message/send` to `data.contact.phone`.\n\n**A bot and a human team.** When `conversation.assigned` arrives (or `message.received` has a non-null\n`data.assignee`), a person has the conversation: stop answering automatically until\n`conversation.unassigned` or `conversation.closed`. If the team's routing assigns every new conversation at\nonce, `conversation.assigned` follows the first message right away: set the team's routing to manual to let\nthe bot answer first and hand over with `POST /api/v1/tickets/{id}/assign`. Turn off Wakeel's own automatic\nreplies (flows, auto replies, AI agent) on the channels your bot answers, so that only one of them replies;\n`data.flow_handled` is true when a Wakeel flow already answered a message.\n\nNot sent: answers to Wakeel's rating request (they become the ticket's rating), messages Meta's own AI agent\nanswers (standby), WhatsApp QR groups and status updates.\n\n### CRM webhook (older format)\nOn **Developer Tools → CRM webhook** set one Webhook URL to receive Meta Cloud messages and delivery statuses\nin Meta's own format, plus `client.sync`, `ticket.sync` and `ticket.rated`, and a CRM base URL + token for\ncontact sync. It is unsigned and not retried; it keeps working as before. The payloads are at the end of this\npage under **Webhooks**, marked \"CRM webhook\".",
+    "description": "Wakeel's API lets your own system (CRM, ERP, online shop, custom app) send WhatsApp messages, run OTP\nverification, read and answer the conversations of your inbox, keep contacts in sync and follow tickets.\n\nواجهة وكيل تتيح لنظامك (CRM أو ERP أو متجر أو تطبيق) إرسال رسائل واتساب، والتحقق برمز OTP، وقراءة محادثات\nصندوق الوارد والرد عليها، ومزامنة جهات الاتصال، ومتابعة التذاكر.\n\n## Authentication\nCreate a key on the dashboard page **API Keys**. Send it with every request:\n\n```\nAuthorization: Bearer sk_your_api_key\n```\n\nA key acts as the account owner: it reaches every number and every conversation of the account. Keep it on\nyour server, never in a browser or mobile app. A dashboard login token (JWT) is accepted on the same\nendpoints, with that person's permissions.\n\n## Numbers (channels)\nAn account can have several numbers: QR-connected numbers (the WhatsApp app scanned a code) and Meta Cloud\nAPI numbers. `GET /api/v1/channels` lists them. Sending endpoints take an optional `channelId`; without it,\nthe message goes out from the QR-connected number. Meta Cloud numbers must be named with `channelId`.\n\n## Responses and errors\nSuccess answers are JSON with `\"success\": true`. Failures carry an HTTP status and one of two bodies:\n`{\"error\": {\"message\": \"...\", \"code\": \"...\"}}` (the `code` is present for some cases, e.g.\n`REPLY_WINDOW_CLOSED`, `CHANNEL_NOT_ALLOWED`), or `{\"error\": \"...\"}` for field validation.\n\n| Status | Meaning |\n|---|---|\n| 400 | A field is missing or invalid, or the action is not possible now |\n| 401 | Missing or invalid key |\n| 402 | The plan's monthly message limit is reached |\n| 403 | The account is disabled, the feature is not in the plan, or the number is not yours |\n| 404 | Not found |\n| 429 | Rate limit: 30 messages per minute to one recipient; 3 OTPs per 15 minutes to one phone. Headers X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After say when to retry |\n\n## Webhooks (Wakeel calling you)\nThere are two kinds. New integrations (AI agents, CRMs, help desks) should use the **signed webhooks**.\n\n### Signed webhooks\nOne format for every channel: WhatsApp (Meta Cloud and QR numbers), Instagram, Messenger, TikTok and the\nwebsite widget. Register an HTTPS endpoint on **Developer Tools → Signed webhooks**, or from your own system\nwith an API key (`POST /api/v1/webhooks`, tag **Webhooks** below). The answer shows the endpoint's signing\n`secret` **once**: store it.\n\n| Event | Sent when |\n|---|---|\n| `message.received` | A customer sent a message, on any channel |\n| `conversation.assigned` | A person has the conversation now (a human took over): the team's routing, assigned by hand, taken by an agent, a flow's hand-off, or the API. From a flow's hand-off to a team nobody could take yet, `assignee` is null and `team` is set |\n| `conversation.unassigned` | The person was removed from the conversation |\n| `conversation.closed` | Its ticket was closed (by a person, automatically after silence, or the API) |\n| `conversation.reopened` | Its ticket was reopened (the customer wrote again, a person, or the API) |\n| `payment.paid` | A payment link sent from Live Chat was paid in full, as confirmed by the business's own gateway (Moyasar or Tap). `data.payment.reference` is the order number the team typed with the link |\n| `payment.expired` | A payment link ran out unpaid |\n| `payment.canceled` | The team withdrew an unpaid payment link |\n| `webhook.test` | You pressed \"Send test\" (or called `POST /api/v1/webhooks/{id}/test`) |\n\nEvery call is a `POST` with a JSON body in the same envelope:\n\n```json\n{\n  \"id\": \"evt_5f1c2e9a7b3d4c6e8f0a1b2c\",\n  \"type\": \"message.received\",\n  \"created_at\": \"2026-11-30T09:30:00.000Z\",\n  \"account_id\": \"<your account id>\",\n  \"data\": { \"...\": \"depends on the type, see Webhooks at the end of this page\" }\n}\n```\n\nHeaders: `X-Wakeel-Event` (the type), `X-Wakeel-Delivery` (one id per event and endpoint, the same on\nevery retry: skip a delivery you already handled), and `X-Wakeel-Signature`.\n\n**Verify the signature.** `X-Wakeel-Signature: t=<unix seconds>,v1=<hex>` where the hex is\nHMAC-SHA256 of `\"<t>.<raw body>\"` with your secret. Compute it over the raw body exactly as received (not\nre-serialised JSON), compare in constant time with every `v1` (after a secret rotation there are two, for\n24 hours), and refuse a `t` older than 5 minutes.\n\n```js\n// Node.js (Express): app.post('/wakeel', express.raw({ type: 'application/json' }), handler)\nconst crypto = require('crypto');\nfunction isFromWakeel(req, secret) {\n  const header = req.get('X-Wakeel-Signature') || '';\n  const t = (header.match(/t=(\\d+)/) || [])[1];\n  const sigs = [...header.matchAll(/v1=([0-9a-f]{64})/g)].map(m => m[1]);\n  if (!t || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;\n  const expected = crypto.createHmac('sha256', secret).update(t + '.' + req.body.toString('utf8')).digest('hex');\n  return sigs.some(s => crypto.timingSafeEqual(Buffer.from(s, 'hex'), Buffer.from(expected, 'hex')));\n}\n```\n\n```php\n// PHP\n$body = file_get_contents('php://input');\npreg_match('/t=(\\d+)/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $t);\npreg_match_all('/v1=([0-9a-f]{64})/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $v1);\n$expected = hash_hmac('sha256', ($t[1] ?? '') . '.' . $body, $secret);\n$valid = isset($t[1]) && abs(time() - (int) $t[1]) <= 300\n  && count(array_filter($v1[1], fn ($s) => hash_equals($expected, $s))) > 0;\n```\n\n```python\n# Python (Flask: body = request.get_data())\nimport hmac, hashlib, re, time\ndef is_from_wakeel(header, body, secret):\n    t = re.search(r\"t=(\\d+)\", header or \"\")\n    if not t or abs(time.time() - int(t.group(1))) > 300:\n        return False\n    expected = hmac.new(secret.encode(), t.group(1).encode() + b\".\" + body, hashlib.sha256).hexdigest()\n    return any(hmac.compare_digest(expected, s) for s in re.findall(r\"v1=([0-9a-f]{64})\", header))\n```\n\n**Answer fast, retries.** Answer with any `2xx` within 10 seconds (queue the work and answer first).\nAnything else (another status, a timeout, a refused connection) is retried after 1 min, 5 min, 30 min,\n2 h, 5 h and 10 h: 7 attempts over about 17.5 hours. Events are not guaranteed to arrive in order: use\n`created_at`. Every delivery and its attempts are kept 30 days (`GET /api/v1/webhooks/{id}/deliveries`),\nand one can be sent again (`…/resend`). An endpoint that keeps failing for more than 24 hours (20 failed\nattempts or more in a row) is **disabled**: the dashboard shows why; turn it back on with\n`PATCH /api/v1/webhooks/{id}` `{\"enabled\": true}`.\n\n**Replying.** With `data.thread_id`: `POST /api/v1/chat/threads/{thread_id}/messages` (any channel of Live\nChat). Messages to a QR number have no conversation in Wakeel (`thread_id` is null): send with\n`POST /api/v1/message/send` to `data.contact.phone`.\n\n**A bot and a human team.** When `conversation.assigned` arrives (or `message.received` has a non-null\n`data.assignee`), a person has the conversation: stop answering automatically until\n`conversation.unassigned` or `conversation.closed`. If the team's routing assigns every new conversation at\nonce, `conversation.assigned` follows the first message right away: set the team's routing to manual to let\nthe bot answer first and hand over with `POST /api/v1/tickets/{id}/assign`. Turn off Wakeel's own automatic\nreplies (flows, auto replies, AI agent) on the channels your bot answers, so that only one of them replies;\n`data.flow_handled` is true when a Wakeel flow already answered a message.\n\nNot sent: answers to Wakeel's rating request (they become the ticket's rating), messages Meta's own AI agent\nanswers (standby), WhatsApp QR groups and status updates.\n\n### CRM webhook (older format)\nOn **Developer Tools → CRM webhook** set one Webhook URL to receive Meta Cloud messages and delivery statuses\nin Meta's own format, plus `client.sync`, `ticket.sync` and `ticket.rated`, and a CRM base URL + token for\ncontact sync. It is unsigned and not retried; it keeps working as before. The payloads are at the end of this\npage under **Webhooks**, marked \"CRM webhook\".",
     "contact": {
       "name": "Wakeel support"
     }
@@ -3505,7 +3505,10 @@
                         "conversation.assigned",
                         "conversation.unassigned",
                         "conversation.closed",
-                        "conversation.reopened"
+                        "conversation.reopened",
+                        "payment.paid",
+                        "payment.expired",
+                        "payment.canceled"
                       ]
                     },
                     "default": [
@@ -3665,7 +3668,10 @@
                         "conversation.assigned",
                         "conversation.unassigned",
                         "conversation.closed",
-                        "conversation.reopened"
+                        "conversation.reopened",
+                        "payment.paid",
+                        "payment.expired",
+                        "payment.canceled"
                       ]
                     }
                   },
@@ -4523,6 +4529,315 @@
                     "name": "Support"
                   },
                   "reopened_by": "customer"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx within 10 seconds = delivered. Anything else is retried (1 min, 5 min, 30 min, 2 h, 5 h, 10 h)."
+          }
+        }
+      }
+    },
+    "payment.paid": {
+      "post": {
+        "summary": "Signed · A payment link was paid",
+        "description": "A payment link sent from a Live Chat conversation was paid in full. Wakeel only sends it after asking the business's own gateway (Moyasar or Tap) by the invoice id and checking that the amount and the currency match the link: a notification alone never makes a link paid. Sent once per link. `payment.reference` is the order number the team typed when sending the link (null if none): use it to mark the order paid in your shop. `payment.live` is false for links made with a test key (`sk_test_`).",
+        "parameters": [
+          {
+            "name": "X-Wakeel-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "t=1764495000,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd"
+            },
+            "description": "HMAC-SHA256 of \"<t>.<raw body>\" with the endpoint's secret (see Webhooks at the top of the page). Two v1 values for 24 hours after a secret rotation."
+          },
+          {
+            "name": "X-Wakeel-Event",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "message.received"
+            }
+          },
+          {
+            "name": "X-Wakeel-Delivery",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "dlv_0a1b2c3d4e5f60718293a4b5"
+            },
+            "description": "Same on every retry of this event to this endpoint: skip one you already handled"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WebhookEnvelope"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "payment.paid"
+                      },
+                      "data": {
+                        "$ref": "#/components/schemas/PaymentEventData"
+                      }
+                    }
+                  }
+                ]
+              },
+              "example": {
+                "id": "evt_5f1c2e9a7b3d4c6e8f0a1b2c",
+                "type": "payment.paid",
+                "created_at": "2026-11-30T09:30:00.000Z",
+                "account_id": "0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "data": {
+                  "payment": {
+                    "id": "674a1f2c3d4e5f67890123bb",
+                    "reference": "10452",
+                    "status": "paid",
+                    "amount": 249,
+                    "amount_minor": 24900,
+                    "currency": "SAR",
+                    "description": "Black abaya size 54 + delivery",
+                    "provider": "moyasar",
+                    "provider_invoice_id": "3c4b5a69-7d8e-4f10-9a2b-3c4d5e6f7a8b",
+                    "live": true,
+                    "url": "https://checkout.moyasar.com/invoices/3c4b5a69-7d8e-4f10-9a2b-3c4d5e6f7a8b",
+                    "created_at": "2026-11-30T09:30:00.000Z",
+                    "expires_at": "2026-12-03T09:30:00.000Z",
+                    "paid_at": "2026-11-30T09:42:10.000Z",
+                    "sent_by": "Ahmed"
+                  },
+                  "thread_id": "674a1f2c3d4e5f6789012345",
+                  "channel": {
+                    "id": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e",
+                    "type": "whatsapp",
+                    "name": "Support line"
+                  },
+                  "contact": {
+                    "address": "966500000000",
+                    "phone": "966500000000",
+                    "name": "Sara"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx within 10 seconds = delivered. Anything else is retried (1 min, 5 min, 30 min, 2 h, 5 h, 10 h)."
+          }
+        }
+      }
+    },
+    "payment.expired": {
+      "post": {
+        "summary": "Signed · A payment link ran out unpaid",
+        "description": "The link's time ran out and the gateway shows no payment. The customer can no longer pay it: release a reserved order or send a new link.",
+        "parameters": [
+          {
+            "name": "X-Wakeel-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "t=1764495000,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd"
+            },
+            "description": "HMAC-SHA256 of \"<t>.<raw body>\" with the endpoint's secret (see Webhooks at the top of the page). Two v1 values for 24 hours after a secret rotation."
+          },
+          {
+            "name": "X-Wakeel-Event",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "message.received"
+            }
+          },
+          {
+            "name": "X-Wakeel-Delivery",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "dlv_0a1b2c3d4e5f60718293a4b5"
+            },
+            "description": "Same on every retry of this event to this endpoint: skip one you already handled"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WebhookEnvelope"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "payment.expired"
+                      },
+                      "data": {
+                        "$ref": "#/components/schemas/PaymentEventData"
+                      }
+                    }
+                  }
+                ]
+              },
+              "example": {
+                "id": "evt_5f1c2e9a7b3d4c6e8f0a1b2c",
+                "type": "payment.expired",
+                "created_at": "2026-11-30T09:30:00.000Z",
+                "account_id": "0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "data": {
+                  "payment": {
+                    "id": "674a1f2c3d4e5f67890123bb",
+                    "reference": "10452",
+                    "status": "expired",
+                    "amount": 249,
+                    "amount_minor": 24900,
+                    "currency": "SAR",
+                    "description": "Black abaya size 54 + delivery",
+                    "provider": "moyasar",
+                    "provider_invoice_id": "3c4b5a69-7d8e-4f10-9a2b-3c4d5e6f7a8b",
+                    "live": true,
+                    "url": "https://checkout.moyasar.com/invoices/3c4b5a69-7d8e-4f10-9a2b-3c4d5e6f7a8b",
+                    "created_at": "2026-11-30T09:30:00.000Z",
+                    "expires_at": "2026-12-03T09:30:00.000Z",
+                    "paid_at": null,
+                    "sent_by": "Ahmed"
+                  },
+                  "thread_id": "674a1f2c3d4e5f6789012345",
+                  "channel": {
+                    "id": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e",
+                    "type": "whatsapp",
+                    "name": "Support line"
+                  },
+                  "contact": {
+                    "address": "966500000000",
+                    "phone": "966500000000",
+                    "name": "Sara"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Any 2xx within 10 seconds = delivered. Anything else is retried (1 min, 5 min, 30 min, 2 h, 5 h, 10 h)."
+          }
+        }
+      }
+    },
+    "payment.canceled": {
+      "post": {
+        "summary": "Signed · A payment link was withdrawn",
+        "description": "A team member canceled the unpaid link from the conversation; it was canceled at the gateway too.",
+        "parameters": [
+          {
+            "name": "X-Wakeel-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "t=1764495000,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd"
+            },
+            "description": "HMAC-SHA256 of \"<t>.<raw body>\" with the endpoint's secret (see Webhooks at the top of the page). Two v1 values for 24 hours after a secret rotation."
+          },
+          {
+            "name": "X-Wakeel-Event",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "message.received"
+            }
+          },
+          {
+            "name": "X-Wakeel-Delivery",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "example": "dlv_0a1b2c3d4e5f60718293a4b5"
+            },
+            "description": "Same on every retry of this event to this endpoint: skip one you already handled"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WebhookEnvelope"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "payment.canceled"
+                      },
+                      "data": {
+                        "$ref": "#/components/schemas/PaymentEventData"
+                      }
+                    }
+                  }
+                ]
+              },
+              "example": {
+                "id": "evt_5f1c2e9a7b3d4c6e8f0a1b2c",
+                "type": "payment.canceled",
+                "created_at": "2026-11-30T09:30:00.000Z",
+                "account_id": "0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "data": {
+                  "payment": {
+                    "id": "674a1f2c3d4e5f67890123bb",
+                    "reference": "10452",
+                    "status": "canceled",
+                    "amount": 249,
+                    "amount_minor": 24900,
+                    "currency": "SAR",
+                    "description": "Black abaya size 54 + delivery",
+                    "provider": "moyasar",
+                    "provider_invoice_id": "3c4b5a69-7d8e-4f10-9a2b-3c4d5e6f7a8b",
+                    "live": true,
+                    "url": "https://checkout.moyasar.com/invoices/3c4b5a69-7d8e-4f10-9a2b-3c4d5e6f7a8b",
+                    "created_at": "2026-11-30T09:30:00.000Z",
+                    "expires_at": "2026-12-03T09:30:00.000Z",
+                    "paid_at": null,
+                    "sent_by": "Ahmed"
+                  },
+                  "thread_id": "674a1f2c3d4e5f6789012345",
+                  "channel": {
+                    "id": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e",
+                    "type": "whatsapp",
+                    "name": "Support line"
+                  },
+                  "contact": {
+                    "address": "966500000000",
+                    "phone": "966500000000",
+                    "name": "Sara"
+                  }
                 }
               }
             }
@@ -5774,7 +6089,10 @@
                 "conversation.assigned",
                 "conversation.unassigned",
                 "conversation.closed",
-                "conversation.reopened"
+                "conversation.reopened",
+                "payment.paid",
+                "payment.expired",
+                "payment.canceled"
               ]
             },
             "example": [
@@ -6053,6 +6371,9 @@
               "conversation.unassigned",
               "conversation.closed",
               "conversation.reopened",
+              "payment.paid",
+              "payment.expired",
+              "payment.canceled",
               "webhook.test"
             ]
           },
@@ -6255,6 +6576,113 @@
           "flow_handled": {
             "type": "boolean",
             "description": "A Wakeel flow already answered this message"
+          }
+        }
+      },
+      "PaymentEventData": {
+        "type": "object",
+        "properties": {
+          "payment": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Wakeel's id of the payment link"
+              },
+              "reference": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The order number in your system, typed by the team with the link"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "paid",
+                  "expired",
+                  "canceled"
+                ]
+              },
+              "amount": {
+                "type": "number",
+                "description": "In the currency's main unit (249.5 = 249.50 SAR)"
+              },
+              "amount_minor": {
+                "type": "integer",
+                "description": "In the smallest unit (halalas, fils…)"
+              },
+              "currency": {
+                "type": "string",
+                "example": "SAR"
+              },
+              "description": {
+                "type": "string",
+                "description": "What the payment is for, as the customer saw it"
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "moyasar",
+                  "tap"
+                ]
+              },
+              "provider_invoice_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The invoice id at the gateway, to find it in your Moyasar / Tap dashboard"
+              },
+              "live": {
+                "type": "boolean",
+                "description": "false = made with a test key: no real money"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The payment page the customer got"
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time",
+                "example": "2026-11-28T09:30:00.000Z"
+              },
+              "expires_at": {
+                "type": "string",
+                "format": "date-time",
+                "example": "2026-11-28T09:30:00.000Z"
+              },
+              "paid_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "sent_by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Name of the team member who sent the link"
+              }
+            }
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Live Chat conversation the link was sent in"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/WebhookChannel"
+          },
+          "contact": {
+            "$ref": "#/components/schemas/WebhookContact"
           }
         }
       },

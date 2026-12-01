@@ -1,4 +1,4 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, Browsers } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestWaWebVersion, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const { Boom } = require('@hapi/boom');
 const pino = require('pino');
 const fs = require('fs');
@@ -12,6 +12,39 @@ const SESSIONS_DIR = path.join(__dirname, '../../../sessions');
 // Ensure sessions directory exists
 if (!fs.existsSync(SESSIONS_DIR)) {
   fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+}
+
+// WhatsApp refuses a client that announces an outdated WhatsApp Web version: the connection closes with
+// 405 "Connection Failure" before any QR, so the dashboard waits forever. The version built into Baileys
+// goes stale within weeks, so every session announces the current one: WA_WEB_VERSION (e.g. 2,3000,1056491763)
+// when set, otherwise asked from web.whatsapp.com (then Baileys' repository), kept 6 hours and asked again
+// after a 405. When nothing answers, Baileys' own version is used.
+const WA_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
+const CONNECTION_FAILURE = 405;
+const waVersion = { value: null, at: 0 };
+const withTimeout = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(null), ms))]);
+
+async function currentWaVersion({ refresh = false } = {}) {
+  const fromEnv = String(process.env.WA_WEB_VERSION || '').split(',').map(Number);
+  if (fromEnv.length === 3 && fromEnv.every(n => Number.isInteger(n) && n >= 0)) return fromEnv;
+  if (!refresh && waVersion.value && Date.now() - waVersion.at < WA_VERSION_TTL_MS) return waVersion.value;
+  for (const ask of [
+    () => fetchLatestWaWebVersion({ signal: AbortSignal.timeout(8000) }),
+    () => withTimeout(fetchLatestBaileysVersion(), 8000)
+  ]) {
+    try {
+      const found = await ask();
+      if (found?.isLatest && Array.isArray(found.version)) {
+        if (String(found.version) !== String(waVersion.value)) logger.info(`[WhatsApp QR] Announcing WhatsApp Web version ${found.version.join('.')}`);
+        waVersion.value = found.version;
+        waVersion.at = Date.now();
+        return found.version;
+      }
+    } catch (err) {
+      logger.warn(`[WhatsApp QR] Could not read the current WhatsApp Web version: ${err.message}`);
+    }
+  }
+  return waVersion.value || undefined; // undefined: Baileys' own
 }
 
 class SessionManager {
@@ -43,12 +76,16 @@ class SessionManager {
       saveCreds = auth.saveCreds;
     }
 
-    // Temporarily use info logging to diagnose QR issues
-    const baileysLogger = pino({ level: 'info' });
+    // Baileys' own logs: warnings and errors only (info prints every frame, and the QR, into the pm2 logs)
+    const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
+    const version = await currentWaVersion();
+
+    // Another call may have created it while the version was being asked
+    if (this.sessions.has(tenantId)) return this.sessions.get(tenantId);
 
     const sock = makeWASocket({
+      ...(version && { version }),
       auth: state,
-      printQRInTerminal: true,
       logger: baileysLogger,
       browser: ['Ubuntu', 'Chrome', '120.0.6099.109'],
       connectTimeoutMs: 60000,
@@ -331,6 +368,8 @@ class SessionManager {
         const shouldReconnect = !isLoggedOut;
 
         logger.warn(`Tenant ${tenantId} connection closed. StatusCode: ${lastDisconnect?.error?.output?.statusCode} | Error: ${lastDisconnect?.error?.message} | Reconnecting: ${shouldReconnect}`);
+        // Refused for an outdated version: ask for the current one before the next attempt
+        if (lastDisconnect?.error?.output?.statusCode === CONNECTION_FAILURE) await currentWaVersion({ refresh: true });
         
         if (shouldReconnect) {
           const attempts = (this.reconnectAttempts.get(tenantId) || 0) + 1;
@@ -387,6 +426,7 @@ class SessionManager {
         logger.info(`Tenant ${tenantId} connected successfully!`);
         // Reset reconnect counter on successful connection
         this.reconnectAttempts.delete(tenantId);
+        this.qrs.delete(tenantId);
         
         // Extract phone number from the session
         const phone = sock.user.id.split(':')[0];
@@ -414,6 +454,7 @@ class SessionManager {
   }
 
   async deleteSession(tenantId) {
+    this.qrs.delete(tenantId); // a QR of the old session can no longer be scanned
     const sock = this.sessions.get(tenantId);
     if (sock) {
       this.sessions.delete(tenantId);
@@ -472,3 +513,4 @@ class SessionManager {
 
 // Export as singleton
 module.exports = new SessionManager();
+module.exports.currentWaVersion = currentWaVersion;

@@ -180,7 +180,10 @@ const EVENTS = [
   { type: 'conversation.assigned', ar: 'أُسندت المحادثة لموظف أو فريق (تدخّل بشري)', en: 'A person or team has the conversation (human took over)' },
   { type: 'conversation.unassigned', ar: 'أُلغي إسناد المحادثة', en: 'The person was removed from the conversation' },
   { type: 'conversation.closed', ar: 'أُغلقت التذكرة', en: 'Its ticket was closed' },
-  { type: 'conversation.reopened', ar: 'أُعيد فتح التذكرة', en: 'Its ticket was reopened' }
+  { type: 'conversation.reopened', ar: 'أُعيد فتح التذكرة', en: 'Its ticket was reopened' },
+  { type: 'payment.paid', ar: 'تم دفع رابط دفع (بعد تأكيد البوابة)', en: 'A payment link was paid (confirmed by the gateway)' },
+  { type: 'payment.expired', ar: 'انتهت صلاحية رابط دفع بدون دفع', en: 'A payment link ran out unpaid' },
+  { type: 'payment.canceled', ar: 'ألغى الفريق رابط دفع', en: 'The team canceled a payment link' }
 ]
 
 const list = ref([])

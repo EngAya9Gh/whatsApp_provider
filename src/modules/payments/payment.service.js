@@ -26,6 +26,7 @@ const OPEN = ['pending', 'failed']; // the customer can still pay
 const MAX_AMOUNT = 1000000;
 const DESCRIPTION_MAX = 200;
 const NOTE_MAX = 300;
+const REFERENCE_MAX = 100;
 const HOURS = { min: 1, max: 30 * 24, fallback: 72 };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -116,6 +117,7 @@ const linkView = (link, contact) => ({
   amount: link.amount,
   currency: link.currency,
   description: link.description,
+  reference: link.reference || null,
   lang: link.lang,
   status: link.status,
   createdBy: link.createdBy,
@@ -203,7 +205,8 @@ class PaymentService {
   // ── Links ──
   /**
    * Creates the link at the gateway and sends it in the conversation.
-   * { amount, description, note, expiresInHours, lang: 'ar' | 'en' } → { link, message }
+   * { amount, description, reference, note, expiresInHours, lang: 'ar' | 'en' } → { link, message }
+   * reference: the order number in the business's own system (optional), sent back with the payment.* webhooks
    * member: { key, senderId, name }
    */
   async createLink(tenantId, threadId, input = {}, member = {}) {
@@ -219,6 +222,8 @@ class PaymentService {
     const description = String(input.description || '').trim().replace(/\s+/g, ' ');
     if (!description) throw bad('Write what the payment is for');
     if (description.length > DESCRIPTION_MAX) throw bad(`The description can have up to ${DESCRIPTION_MAX} characters`);
+    const reference = String(input.reference ?? '').trim() || null;
+    if (reference && reference.length > REFERENCE_MAX) throw bad(`The order number can have up to ${REFERENCE_MAX} characters`);
     const note = String(input.note || '').trim();
     if (note.length > NOTE_MAX) throw bad(`The note can have up to ${NOTE_MAX} characters`);
     const hours = input.expiresInHours === undefined || input.expiresInHours === null ? HOURS.fallback : Math.round(Number(input.expiresInHours));
@@ -239,6 +244,7 @@ class PaymentService {
       amount,
       currency,
       description,
+      reference,
       lang,
       createdBy: member.key || null,
       createdByName: member.name || null,
@@ -375,6 +381,8 @@ class PaymentService {
       status: link.status,
       paidAt: link.paidAt || null
     });
+    // The business's own system (an online shop…): payment.paid / payment.expired / payment.canceled
+    await require('../webhooks/webhook.events').paymentChanged(tenantId, link);
     if (link.status !== 'paid') return;
 
     const note = await ChatMessage.create({

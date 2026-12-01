@@ -135,7 +135,7 @@
               <b dir="auto">{{ l.description }}</b>
               <small>
                 <router-link :to="{ path: '/live-chat', query: { thread: l.threadId } }" class="who" dir="auto">{{ l.contact || (isAr ? 'العميل' : 'Customer') }}</router-link>
-                · {{ l.createdByName || (isAr ? 'صاحب الحساب' : 'Owner') }} · {{ when(l.createdAt) }}<template v-if="!l.live"> · {{ isAr ? 'تجريبي' : 'test' }}</template>
+                · {{ l.createdByName || (isAr ? 'صاحب الحساب' : 'Owner') }} · {{ when(l.createdAt) }}<template v-if="l.reference"> · {{ isAr ? 'طلب' : 'Order' }} <span dir="auto">{{ l.reference }}</span></template><template v-if="!l.live"> · {{ isAr ? 'تجريبي' : 'test' }}</template>
               </small>
             </div>
             <span class="status" :class="statusOf(l).cls">

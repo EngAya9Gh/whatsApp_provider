@@ -79,6 +79,30 @@ const conversationExample = (extra = {}) => ({
   ...extra
 });
 
+const paymentExample = (extra = {}) => ({
+  payment: {
+    id: '674a1f2c3d4e5f67890123bb',
+    reference: '10452',
+    status: 'paid',
+    amount: 249,
+    amount_minor: 24900,
+    currency: 'SAR',
+    description: 'Black abaya size 54 + delivery',
+    provider: 'moyasar',
+    provider_invoice_id: '3c4b5a69-7d8e-4f10-9a2b-3c4d5e6f7a8b',
+    live: true,
+    url: 'https://checkout.moyasar.com/invoices/3c4b5a69-7d8e-4f10-9a2b-3c4d5e6f7a8b',
+    created_at: '2026-11-30T09:30:00.000Z',
+    expires_at: '2026-12-03T09:30:00.000Z',
+    paid_at: null,
+    sent_by: 'Ahmed',
+    ...extra
+  },
+  thread_id: '674a1f2c3d4e5f6789012345',
+  channel: { id: '2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e', type: 'whatsapp', name: 'Support line' },
+  contact: { address: '966500000000', phone: '966500000000', name: 'Sara' }
+});
+
 const INTRO = `
 Wakeel's API lets your own system (CRM, ERP, online shop, custom app) send WhatsApp messages, run OTP
 verification, read and answer the conversations of your inbox, keep contacts in sync and follow tickets.
@@ -132,6 +156,9 @@ with an API key (\`POST /api/v1/webhooks\`, tag **Webhooks** below). The answer 
 | \`conversation.unassigned\` | The person was removed from the conversation |
 | \`conversation.closed\` | Its ticket was closed (by a person, automatically after silence, or the API) |
 | \`conversation.reopened\` | Its ticket was reopened (the customer wrote again, a person, or the API) |
+| \`payment.paid\` | A payment link sent from Live Chat was paid in full, as confirmed by the business's own gateway (Moyasar or Tap). \`data.payment.reference\` is the order number the team typed with the link |
+| \`payment.expired\` | A payment link ran out unpaid |
+| \`payment.canceled\` | The team withdrew an unpaid payment link |
 | \`webhook.test\` | You pressed "Send test" (or called \`POST /api/v1/webhooks/{id}/test\`) |
 
 Every call is a \`POST\` with a JSON body in the same envelope:
@@ -643,6 +670,15 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       'conversation.reopened': signedEvent('conversation.reopened', 'The conversation\'s ticket was reopened',
         '`reopened_by`: `customer` (they wrote again soon after the close), `agent`, `api` or `system`. `assignee` is who has it now (the person who handled it before stays, unless deactivated).',
         'ConversationEventData', conversationExample({ reopened_by: 'customer' })),
+      'payment.paid': signedEvent('payment.paid', 'A payment link was paid',
+        'A payment link sent from a Live Chat conversation was paid in full. Wakeel only sends it after asking the business\'s own gateway (Moyasar or Tap) by the invoice id and checking that the amount and the currency match the link: a notification alone never makes a link paid. Sent once per link. `payment.reference` is the order number the team typed when sending the link (null if none): use it to mark the order paid in your shop. `payment.live` is false for links made with a test key (`sk_test_`).',
+        'PaymentEventData', paymentExample({ status: 'paid', paid_at: '2026-11-30T09:42:10.000Z' })),
+      'payment.expired': signedEvent('payment.expired', 'A payment link ran out unpaid',
+        'The link\'s time ran out and the gateway shows no payment. The customer can no longer pay it: release a reserved order or send a new link.',
+        'PaymentEventData', paymentExample({ status: 'expired' })),
+      'payment.canceled': signedEvent('payment.canceled', 'A payment link was withdrawn',
+        'A team member canceled the unpaid link from the conversation; it was canceled at the gateway too.',
+        'PaymentEventData', paymentExample({ status: 'canceled' })),
       'webhook.test': signedEvent('webhook.test', 'Test event', 'Sent by "Send test" on Developer Tools or POST /api/v1/webhooks/{id}/test. Answer 2xx.',
         null, { endpoint_id: '674a1f2c3d4e5f6789012345', message: 'This is a test event from Wakeel. Answer with any 2xx status to confirm it arrived.' }),
       incomingMessage: {
@@ -987,6 +1023,34 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
             },
             assignee: { ...ref('WebhookPerson'), description: 'Who has the conversation now; null = nobody' },
             flow_handled: { type: 'boolean', description: 'A Wakeel flow already answered this message' }
+          }
+        },
+        PaymentEventData: {
+          type: 'object',
+          properties: {
+            payment: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: 'Wakeel\'s id of the payment link' },
+                reference: { type: ['string', 'null'], description: 'The order number in your system, typed by the team with the link' },
+                status: { type: 'string', enum: ['paid', 'expired', 'canceled'] },
+                amount: { type: 'number', description: 'In the currency\'s main unit (249.5 = 249.50 SAR)' },
+                amount_minor: { type: 'integer', description: 'In the smallest unit (halalas, fils…)' },
+                currency: { type: 'string', example: 'SAR' },
+                description: { type: 'string', description: 'What the payment is for, as the customer saw it' },
+                provider: { type: 'string', enum: ['moyasar', 'tap'] },
+                provider_invoice_id: { type: ['string', 'null'], description: 'The invoice id at the gateway, to find it in your Moyasar / Tap dashboard' },
+                live: { type: 'boolean', description: 'false = made with a test key: no real money' },
+                url: { type: ['string', 'null'], description: 'The payment page the customer got' },
+                created_at: DATE,
+                expires_at: DATE,
+                paid_at: { type: ['string', 'null'], format: 'date-time' },
+                sent_by: { type: ['string', 'null'], description: 'Name of the team member who sent the link' }
+              }
+            },
+            thread_id: { type: ['string', 'null'], description: 'The Live Chat conversation the link was sent in' },
+            channel: ref('WebhookChannel'),
+            contact: ref('WebhookContact')
           }
         },
         ConversationEventData: {
