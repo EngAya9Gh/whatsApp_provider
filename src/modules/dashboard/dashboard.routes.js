@@ -1,9 +1,20 @@
 const express = require('express');
 const router = express.Router();
-const dashboardController = require('./dashboard.controller');
 const { authMiddleware } = require('../../middleware/auth.middleware');
 
-router.get('/stats', authMiddleware, dashboardController.getStats);
+// The home page: conversations, replies, payments, wallet and the state of the channels (dashboard.overview)
+router.get('/overview', authMiddleware, async (req, res, next) => {
+  try {
+    const member = {
+      isOwner: !req.isSubUser,
+      perms: req.userPerms || {},
+      channelIds: await require('../channels/channel.access').allowedChannelIds(req)
+    };
+    res.json({ success: true, data: await require('./dashboard.overview').overview(req.tenant.id, { days: req.query.days, member }) });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // "Set up your account" checklist (account owner only; team members never see it)
 const ownerOnly = (req, res, next) => (req.subUser ? res.status(403).json({ success: false, message: 'Only the account owner sees the setup checklist' }) : next());
