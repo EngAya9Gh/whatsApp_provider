@@ -1,5 +1,5 @@
-// Signed public webhooks (src/modules/webhooks): message.received from every channel, conversation.assigned /
-// unassigned / closed / reopened from every path, the signature, deliveries with retries and the log, an
+// Signed public webhooks (src/modules/webhooks): message.received from every channel, message.status,
+// conversation.opened / assigned / unassigned / closed / reopened / rated / summarized from every path, the signature, deliveries with retries and the log, an
 // endpoint disabled after a long run of failures, endpoint management, and the URL safety checks.
 // Needs MongoDB (TEST_MONGO_URL). Prisma, Meta and the queue are in-memory stand-ins; deliveries go to a
 // local HTTP server. Secrets are generated at run time (no key-shaped strings in this file).
@@ -52,7 +52,9 @@ inject(fromRoot('src/modules/meta/meta.service'), {
 inject(fromRoot('src/modules/billing/billing.service'), { checkLimit: async () => true, incrementUsage: async () => {} });
 // The older CRM webhook keeps its own path; here it only has to stay quiet
 inject(fromRoot('src/modules/webhook/webhook.service'), { syncCrmContact: async () => null, syncCrmTicket: async () => null, sendTicketRated: async () => null });
-inject(fromRoot('src/modules/ai/ai.service'), { summarizeTicket: async () => null });
+// The AI summary after a close: none, unless a test asks for one
+const ai = { summarizeTicket: async () => null };
+inject(fromRoot('src/modules/ai/ai.service'), ai);
 
 const mongoose = require(fromRoot('node_modules/mongoose'));
 const chatService = require(fromRoot('src/modules/chat/chat.service'));
@@ -360,6 +362,91 @@ test('conversation.closed and conversation.reopened: who did it, the resolution,
   assert.strictEqual((await lastEvent(all.id, 'conversation.closed')).data.closed_by, 'auto');
   await ticketsService.reopenTicket(T, ticket.id, { actor: { key: 'A', name: 'Ahmed' } });
   assert.strictEqual((await lastEvent(all.id, 'conversation.reopened')).data.reopened_by, 'agent');
+});
+
+test('conversation.opened: who opened it, and it comes before the routing\'s "assigned"', { skip }, async () => {
+  // The customer\'s first message opens it; on a routed number "opened" is queued before "assigned"
+  queued = [];
+  await chatService.handleIncomingMessage(T, 'route1', '966500000050', 'Maha', { id: wamid(), type: 'text', text: { body: 'مرحبا' } });
+  const thread = await ChatThread.findOne({ tenantId: T, channelId: 'route1', contactPhone: '966500000050' }).lean();
+  const opened = await lastEvent(all.id, 'conversation.opened');
+  assert.deepStrictEqual([opened.data.thread_id, opened.data.ticket.id, opened.data.ticket.status, opened.data.opened_by],
+    [String(thread._id), ticketOfThread(thread._id).id, 'open', 'customer']);
+  assert.deepStrictEqual(opened.data.contact, { address: '966500000050', phone: '966500000050', name: 'Maha' });
+  const order = queued.map(j => j.name);
+  assert.ok(order.indexOf('conversation.opened') >= 0 && order.indexOf('conversation.opened') < order.indexOf('conversation.assigned'), order.join(', '));
+
+  // Opened by a person, through the API, and by a flow\'s hand-off
+  await ticketsService.closeTicket(T, ticketOfThread(thread._id).id, { sendRating: false, actor: { key: 'A', name: 'Ahmed' } });
+  await ticketsService.createTicket(T, 'route1', String(thread._id), null, 'طلب جديد', null, { assignedToId: 'B', actor: { key: 'owner', name: 'Owner', api: true }, manual: true });
+  let evt = await lastEvent(all.id, 'conversation.opened');
+  assert.deepStrictEqual([evt.data.opened_by, evt.data.ticket.subject, evt.data.assignee?.id], ['api', 'طلب جديد', 'B']);
+
+  await chatService.handleIncomingMessage(T, 'team1', '966500000051', 'Reem', { id: wamid(), type: 'text', text: { body: 'hi' } });
+  const t2 = await ChatThread.findOne({ tenantId: T, channelId: 'team1', contactPhone: '966500000051' }).lean();
+  await ticketsService.closeTicket(T, ticketOfThread(t2._id).id, { sendRating: false, actor: { key: 'A', name: 'Ahmed' } });
+  await flowEngine._assign({ tenantId: T, channelId: 'team1', threadId: String(t2._id) }, { mode: 'TEAM' });
+  evt = await lastEvent(all.id, 'conversation.opened');
+  assert.deepStrictEqual([evt.data.thread_id, evt.data.opened_by], [String(t2._id), 'flow']);
+});
+
+test('conversation.rated and conversation.summarized: the rating (not a message), then the AI summary after the close', { skip }, async () => {
+  ai.summarizeTicket = async () => 'سأل العميل عن طلب متأخر، وأعاد الفريق إرساله.';
+  try {
+    await meta('966500000060', 'طلبي متأخر');
+    const thread = await ChatThread.findOne({ tenantId: T, channelId: 'ch1', contactPhone: '966500000060' }).lean();
+    const ticket = ticketOfThread(thread._id);
+    await ticketsService.closeTicket(T, ticket.id, { description: 'أُعيد الإرسال', sendRating: false, actor: { key: 'A', name: 'Ahmed' } });
+
+    // The summary is written a moment after the close
+    let summarized = null;
+    for (let i = 0; i < 50 && !summarized; i++) {
+      await new Promise(r => setTimeout(r, 20));
+      summarized = (await eventsOf(all.id, 'conversation.summarized')).find(e => e.data.ticket.id === ticket.id);
+    }
+    assert.ok(summarized, 'conversation.summarized was sent');
+    assert.deepStrictEqual([summarized.data.ticket.status, summarized.data.summary], ['closed', 'سأل العميل عن طلب متأخر، وأعاد الفريق إرساله.']);
+
+    // The customer answers the rating request with a number: a rating, not a new message
+    const messages = (await eventsOf(all.id, 'message.received')).length;
+    await meta('966500000060', '5');
+    const rated = await lastEvent(all.id, 'conversation.rated');
+    assert.deepStrictEqual([rated.data.ticket.id, rated.data.rating, rated.data.thread_id], [ticket.id, 5, String(thread._id)]);
+    assert.strictEqual((await eventsOf(all.id, 'message.received')).length, messages);
+    assert.strictEqual(await events.conversationRated(T, ticket, { rating: 9 }), null, 'only 1 to 5');
+  } finally {
+    ai.summarizeTicket = async () => null;
+  }
+});
+
+test('message.status: a Live Chat message, a message sent outside Live Chat, a failure, and what is not a status', { skip }, async () => {
+  const ChatMessage = require(fromRoot('src/models/mongo/ChatMessage'));
+  await meta('966500000070', 'شكراً');
+  const thread = await ChatThread.findOne({ tenantId: T, channelId: 'ch1', contactPhone: '966500000070' }).lean();
+  const sent = await ChatMessage.create({ threadId: thread._id, direction: 'OUTBOUND', type: 'TEXT', content: 'العفو', metaMessageId: 'wamid.status1', status: 'SENT', ticketId: ticketOfThread(thread._id).id });
+
+  await events.messageStatus(T, { channelId: 'ch1', statusUpdate: { id: 'wamid.status1', status: 'read', recipient_id: '966500000070', timestamp: '1764495065' } });
+  let evt = await lastEvent(all.id, 'message.status');
+  assert.deepStrictEqual(evt.data, {
+    thread_id: String(thread._id),
+    ticket_id: ticketOfThread(thread._id).id,
+    channel: { id: 'ch1', type: 'whatsapp', name: 'Sales' },
+    contact: { address: '966500000070', phone: '966500000070', name: 'Sara' },
+    message: { id: String(sent._id), external_id: 'wamid.status1', status: 'read', error: null, timestamp: new Date(1764495065000).toISOString() }
+  });
+
+  // Sent with the API or a campaign: not in Live Chat, still reported by Meta\'s id, with Meta\'s reason
+  await events.messageStatus(T, { channelId: 'ch1', statusUpdate: { id: 'wamid.api1', status: 'failed', recipient_id: '966500000071', errors: [{ code: 131026, title: 'Message undeliverable', error_data: { details: 'Not on WhatsApp' } }] } });
+  evt = await lastEvent(all.id, 'message.status');
+  assert.deepStrictEqual([evt.data.thread_id, evt.data.message.id, evt.data.message.external_id, evt.data.contact.phone], [null, null, 'wamid.api1', '966500000071']);
+  assert.deepStrictEqual(evt.data.message.error, { code: 131026, title: 'Message undeliverable', message: 'Not on WhatsApp' });
+
+  // Only the four statuses, and endpoints that did not ask for statuses get none
+  const count = (await eventsOf(all.id, 'message.status')).length;
+  assert.strictEqual(await events.messageStatus(T, { channelId: 'ch1', statusUpdate: { id: 'wamid.x', status: 'deleted' } }), null);
+  assert.strictEqual(await events.messageStatus(T, { channelId: 'ch1', statusUpdate: { status: 'read' } }), null);
+  assert.strictEqual((await eventsOf(all.id, 'message.status')).length, count);
+  assert.strictEqual((await eventsOf(onlyMessages.id, 'message.status')).length, 0);
 });
 
 test('payment.paid / expired / canceled: the link, its order number, the conversation and the customer', { skip }, async () => {

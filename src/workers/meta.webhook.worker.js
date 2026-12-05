@@ -218,6 +218,8 @@ async function processStatusUpdate(channelId, tenantId, payload) {
       entry: [{ id: channelRecord.metaWabaId || 'unknown', changes: [{ value: { messaging_product: 'whatsapp', metadata: { phone_number_id: channelRecord.metaPhoneNumberId }, statuses: [statusUpdate] }, field: 'messages' }] }]
     }, 'META').catch(e => logger.error('[MetaWebhookWorker] status dispatch error', e));
   }
+  // Signed webhooks (modules/webhooks): message.status, in Wakeel's envelope (never throws)
+  await require('../modules/webhooks/webhook.events').messageStatus(tenantId, { channelId, statusUpdate });
 
   logger.info(`[MetaWebhookWorker] ✅ Updated status for wamid ${wamid} → ${status}`);
 }

@@ -5,8 +5,8 @@
       <p class="font-bold text-slate-900 mb-1">{{ isAr ? 'إشعارات موقّعة لكل القنوات' : 'Signed events from every channel' }}</p>
       <p>
         {{ isAr
-          ? 'يرسل وكيل إلى الرابط الذي تضيفه هنا كل رسالة عميل من واتساب (Meta والباركود) وإنستغرام وماسنجر وتيك توك وودجت الموقع، وأحداث المحادثة: إسنادها لموظف، إلغاء الإسناد، الإغلاق وإعادة الفتح. كل طلب موقّع بمفتاح سري، ويُعاد إرساله تلقائياً عند الفشل لمدة تقارب 17 ساعة.'
-          : 'Wakeel posts every customer message from WhatsApp (Meta and QR), Instagram, Messenger, TikTok and the website widget to the URLs you add here, plus conversation events: assigned to a person, unassigned, closed and reopened. Every request is signed with a secret and retried automatically for about 17 hours.' }}
+          ? 'يرسل وكيل إلى الرابط الذي تضيفه هنا كل رسالة عميل من واتساب (Meta والباركود) وإنستغرام وماسنجر وتيك توك وودجت الموقع، وحالة الرسائل المرسلة (وصلت، قُرئت، فشلت)، وأحداث المحادثة: فتح التذكرة، إسنادها لموظف، إلغاء الإسناد، الإغلاق، إعادة الفتح، تقييم العميل، وملخص الذكاء الاصطناعي. كل طلب موقّع بمفتاح سري، ويُعاد إرساله تلقائياً عند الفشل لمدة تقارب 17 ساعة.'
+          : 'Wakeel posts every customer message from WhatsApp (Meta and QR), Instagram, Messenger, TikTok and the website widget to the URLs you add here, the status of sent messages (delivered, read, failed), and conversation events: ticket opened, assigned to a person, unassigned, closed, reopened, rated by the customer, and the AI summary. Every request is signed with a secret and retried automatically for about 17 hours.' }}
       </p>
       <p class="mt-2">
         {{ isAr ? 'شكل الأحداث، التحقق من التوقيع، وطريقة الرد:' : 'Event format, signature check and how to reply:' }}
@@ -177,10 +177,14 @@ const isAr = computed(() => locale.value === 'ar')
 
 const EVENTS = [
   { type: 'message.received', ar: 'رسالة جديدة من عميل (كل القنوات)', en: 'A customer sent a message (every channel)' },
+  { type: 'message.status', ar: 'حالة رسالة مرسلة: وصلت، قُرئت، فشلت (واتساب Meta، وتشمل الحملات: كثيرة)', en: 'A sent message was delivered, read or failed (WhatsApp Meta, campaigns included: many)' },
+  { type: 'conversation.opened', ar: 'فُتحت تذكرة على المحادثة', en: 'A ticket was opened on the conversation' },
   { type: 'conversation.assigned', ar: 'أُسندت المحادثة لموظف أو فريق (تدخّل بشري)', en: 'A person or team has the conversation (human took over)' },
   { type: 'conversation.unassigned', ar: 'أُلغي إسناد المحادثة', en: 'The person was removed from the conversation' },
   { type: 'conversation.closed', ar: 'أُغلقت التذكرة', en: 'Its ticket was closed' },
   { type: 'conversation.reopened', ar: 'أُعيد فتح التذكرة', en: 'Its ticket was reopened' },
+  { type: 'conversation.rated', ar: 'قيّم العميل التذكرة المغلقة (1 إلى 5)', en: 'The customer rated the closed ticket (1 to 5)' },
+  { type: 'conversation.summarized', ar: 'جاهز ملخص الذكاء الاصطناعي للتذكرة المغلقة', en: 'The AI summary of the closed ticket is ready' },
   { type: 'payment.paid', ar: 'تم دفع رابط دفع (بعد تأكيد البوابة)', en: 'A payment link was paid (confirmed by the gateway)' },
   { type: 'payment.expired', ar: 'انتهت صلاحية رابط دفع بدون دفع', en: 'A payment link ran out unpaid' },
   { type: 'payment.canceled', ar: 'ألغى الفريق رابط دفع', en: 'The team canceled a payment link' }

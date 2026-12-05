@@ -98,6 +98,7 @@ class TicketsService {
       data: { rating: ratingValue }
     });
 
+    await webhookEvents.conversationRated(tenantId, updated, { rating: ratingValue });
     try {
       await webhookService.sendTicketRated(tenantId, { ticket_id: updated.id, thread_id: updated.threadId, rating: ratingValue });
       await this._crmSync(tenantId, updated, { status: 'closed', rating: ratingValue });
@@ -149,7 +150,8 @@ class TicketsService {
           threadId,
           crmClientId,
           subject: firstMessageText ? firstMessageText.substring(0, 100) : 'محادثة دعم فني',
-          skipRouting: options.skipRouting
+          skipRouting: options.skipRouting,
+          openedBy: 'customer'
         });
       });
     } catch (error) {
@@ -190,7 +192,7 @@ class TicketsService {
   }
 
   /** Caller holds the conversation's lock */
-  async _create(tenantId, { channelId, threadId, crmClientId = null, subject, categoryId = null, skipRouting = false, assignedToId, actor = null, manual = false }) {
+  async _create(tenantId, { channelId, threadId, crmClientId = null, subject, categoryId = null, skipRouting = false, assignedToId, actor = null, manual = false, openedBy = null }) {
     const { ChatThread, ChatMessage } = models();
     const thread = await ChatThread.findById(threadId).catch(() => null);
 
@@ -221,6 +223,11 @@ class TicketsService {
         }
       }
     }, { ttlMs: 10000 });
+
+    // Before routing, so a receiver hears "opened" ahead of the routing's "assigned"
+    await webhookEvents.conversationOpened(tenantId, ticket, {
+      by: openedBy || (manual ? webhookEvents.actorSource(actor) : 'flow')
+    });
 
     // Nobody chosen → the team that owns the number (skipped while a flow is talking; null = leave unassigned)
     if (!ticket.assignedToId && !skipRouting && assignedToId !== null) {
@@ -528,7 +535,10 @@ class TicketsService {
       try {
         const aiService = require('../ai/ai.service');
         const summary = await aiService.summarizeTicket(tenantId, ticket.threadId);
-        if (summary) await prisma.ticket.update({ where: { id: ticket.id }, data: { summary } });
+        if (summary) {
+          await prisma.ticket.update({ where: { id: ticket.id }, data: { summary } });
+          await webhookEvents.conversationSummarized(tenantId, { ...ticket, summary }, { summary });
+        }
         await this._crmSync(tenantId, ticket, { status: 'closed', description, summary: summary || ticket.summary || '' });
       } catch (err) {
         logger.error(`[TicketsService] After-close work failed for ${ticket.id}: ${err.message}`);

@@ -149,10 +149,14 @@ with an API key (\`POST /api/v1/webhooks\`, tag **Webhooks** below). The answer 
 | Event | Sent when |
 |---|---|
 | \`message.received\` | A customer sent a message, on any channel |
+| \`message.status\` | A message sent from a WhatsApp Meta Cloud number was sent, delivered, read or failed (Live Chat, the API, campaigns, automatic replies). One per status: an account that sends campaigns gets many |
+| \`conversation.opened\` | A ticket was opened on the conversation: the customer wrote, a person or a flow opened it, or the API |
 | \`conversation.assigned\` | A person has the conversation now (a human took over): the team's routing, assigned by hand, taken by an agent, a flow's hand-off, or the API. From a flow's hand-off to a team nobody could take yet, \`assignee\` is null and \`team\` is set |
 | \`conversation.unassigned\` | The person was removed from the conversation |
 | \`conversation.closed\` | Its ticket was closed (by a person, automatically after silence, or the API) |
 | \`conversation.reopened\` | Its ticket was reopened (the customer wrote again, a person, or the API) |
+| \`conversation.rated\` | The customer rated the closed ticket, from 1 to 5 |
+| \`conversation.summarized\` | The AI summary of a closed ticket is ready, a few seconds after the close (accounts that use AI) |
 | \`payment.paid\` | A payment link sent from Live Chat was paid in full, as confirmed by the business's own gateway (Moyasar or Tap). \`data.payment.reference\` is the order number the team typed with the link |
 | \`payment.expired\` | A payment link ran out unpaid |
 | \`payment.canceled\` | The team withdrew an unpaid payment link |
@@ -232,7 +236,7 @@ the bot answer first and hand over with \`POST /api/v1/tickets/{id}/assign\`. Tu
 replies (flows, auto replies, AI agent) on the channels your bot answers, so that only one of them replies;
 \`data.flow_handled\` is true when a Wakeel flow already answered a message.
 
-Not sent: answers to Wakeel's rating request (they become the ticket's rating), messages Meta's own AI agent
+Not sent as \`message.received\`: answers to Wakeel's rating request (they come as \`conversation.rated\`), messages Meta's own AI agent
 answers (standby), WhatsApp QR groups and status updates.
 `;
 
@@ -649,6 +653,18 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
           assignee: null,
           flow_handled: false
         }),
+      'message.status': signedEvent('message.status', 'A sent message was sent, delivered, read or failed',
+        'For messages sent from a WhatsApp **Meta Cloud** number: from Live Chat, the API, campaigns and automatic replies. `message.external_id` is the `metaMessageId` the API answered when you sent it; `message.id` and `thread_id` are set when the message is in a Live Chat conversation (null for an API send or a campaign). Every status Meta reports is passed on, so one can repeat or arrive after a later one: keep the furthest (sent → delivered → read; failed ends it). `error` is Meta\'s reason for a failed message. Other channels do not report delivery. Campaigns send one event per status per recipient: subscribe only if you use it.',
+        'MessageStatusData', {
+          thread_id: '674a1f2c3d4e5f6789012345',
+          ticket_id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b',
+          channel: { id: '2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e', type: 'whatsapp', name: 'Support line' },
+          contact: { address: '966500000000', phone: '966500000000', name: 'Sara' },
+          message: { id: '674a1f2c3d4e5f6789012388', external_id: 'wamid.HBgMOTY2NTAwMDAwMDAwFQIAERgSNzY4QUFCQzAwMDAwMDAwMAA=', status: 'read', error: null, timestamp: '2026-11-30T09:31:05.000Z' }
+        }),
+      'conversation.opened': signedEvent('conversation.opened', 'A ticket was opened on the conversation',
+        '`opened_by`: `customer` (their message opened it), `agent` (a person in the dashboard), `flow` (a flow handed the conversation to the team) or `api`. Sent before `conversation.assigned` when the team\'s routing gives it to someone at once. A ticket the customer reopens by writing again soon after a close sends `conversation.reopened` instead.',
+        'ConversationEventData', conversationExample({ assignee: null, opened_by: 'customer' })),
       'conversation.assigned': signedEvent('conversation.assigned', 'A person (or a team) has the conversation now',
         'A human took over: the team\'s routing gave it to someone (`via: routing`), it was assigned by hand (`manual`) or with the API (`api`), an agent took it (`self`, or `open` / `reply` when opening or answering it), or a flow handed it over (`flow`). When a flow hands it to a team and nobody could take it yet, `assignee` is null and `team` is set. A bot should stop answering until `conversation.unassigned` or `conversation.closed`.',
         'ConversationEventData', conversationExample({ via: 'routing' })),
@@ -661,6 +677,12 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       'conversation.reopened': signedEvent('conversation.reopened', 'The conversation\'s ticket was reopened',
         '`reopened_by`: `customer` (they wrote again soon after the close), `agent`, `api` or `system`. `assignee` is who has it now (the person who handled it before stays, unless deactivated).',
         'ConversationEventData', conversationExample({ reopened_by: 'customer' })),
+      'conversation.rated': signedEvent('conversation.rated', 'The customer rated the closed ticket',
+        'The customer answered Wakeel\'s rating request after the ticket was closed (a button or a number). `rating` is 1 to 5. Their answer is not sent as `message.received`.',
+        'ConversationEventData', conversationExample({ ticket: { id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b', number: '#TK-0042', status: 'closed', subject: 'Late delivery' }, rating: 5 })),
+      'conversation.summarized': signedEvent('conversation.summarized', 'The AI summary of a closed ticket is ready',
+        'Written by Wakeel\'s AI from the conversation a few seconds after `conversation.closed`, for accounts that use AI. Not sent when no summary could be made.',
+        'ConversationEventData', conversationExample({ ticket: { id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b', number: '#TK-0042', status: 'closed', subject: 'Late delivery' }, summary: 'The customer asked about a late order; the team resent it and shared the tracking link.' })),
       'payment.paid': signedEvent('payment.paid', 'A payment link was paid',
         'A payment link sent from a Live Chat conversation was paid in full. Wakeel only sends it after asking the business\'s own gateway (Moyasar or Tap) by the invoice id and checking that the amount and the currency match the link: a notification alone never makes a link paid. Sent once per link. `payment.reference` is the order number the team typed when sending the link (null if none): use it to mark the order paid in your shop. `payment.live` is false for links made with a test key (`sk_test_`).',
         'PaymentEventData', paymentExample({ status: 'paid', paid_at: '2026-11-30T09:42:10.000Z' })),
@@ -881,6 +903,25 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
           }
         },
         WebhookPerson: { type: ['object', 'null'], properties: { id: { type: 'string' }, name: { type: ['string', 'null'] } } },
+        MessageStatusData: {
+          type: 'object',
+          properties: {
+            thread_id: { type: ['string', 'null'], description: 'The Live Chat conversation, when the message is in one' },
+            ticket_id: { type: ['string', 'null'] },
+            channel: ref('WebhookChannel'),
+            contact: { ...ref('WebhookContact'), description: 'Who the message was sent to' },
+            message: {
+              type: 'object',
+              properties: {
+                id: { type: ['string', 'null'], description: 'The message in Live Chat; null when it is not there (an API send, a campaign)' },
+                external_id: { type: 'string', description: 'Meta\'s message id: the metaMessageId the API answered when you sent it' },
+                status: { type: 'string', enum: ['sent', 'delivered', 'read', 'failed'] },
+                error: { type: ['object', 'null'], properties: { code: { type: ['integer', 'null'] }, title: { type: ['string', 'null'] }, message: { type: ['string', 'null'] } }, description: 'failed: Meta\'s reason' },
+                timestamp: DATE
+              }
+            }
+          }
+        },
         MessageReceivedData: {
           type: 'object',
           properties: {
@@ -947,7 +988,10 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
             previous_assignee: { ...ref('WebhookPerson'), description: 'conversation.unassigned: who had it' },
             closed_by: { type: 'string', enum: ['agent', 'api', 'auto', 'system'], description: 'conversation.closed' },
             resolution: { type: ['string', 'null'], description: 'conversation.closed: what the person wrote when closing' },
-            reopened_by: { type: 'string', enum: ['customer', 'agent', 'api', 'system'], description: 'conversation.reopened' }
+            reopened_by: { type: 'string', enum: ['customer', 'agent', 'api', 'system'], description: 'conversation.reopened' },
+            opened_by: { type: 'string', enum: ['customer', 'agent', 'flow', 'api'], description: 'conversation.opened' },
+            rating: { type: 'integer', minimum: 1, maximum: 5, description: 'conversation.rated' },
+            summary: { type: 'string', description: 'conversation.summarized: the AI summary' }
           }
         }
       }

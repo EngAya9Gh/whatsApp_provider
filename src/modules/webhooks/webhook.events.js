@@ -5,11 +5,16 @@
 //
 //   message.received         a customer wrote, on any channel: WhatsApp (Meta and QR), Instagram, Messenger,
 //                            TikTok, the website widget
+//   message.status           Meta reported sent / delivered / read / failed for a message a Meta Cloud number
+//                            sent (Live Chat, the API, campaigns, automatic replies)
+//   conversation.opened      a ticket was opened on the conversation (the customer wrote, a person, a flow, the API)
 //   conversation.assigned    a person (or, from a flow's hand-off, a team) has the conversation now —
 //                            "a human took over"; from routing, by hand, a flow, a "take" or the API
 //   conversation.unassigned  the person was removed from it
 //   conversation.closed      its ticket was closed (by a person, automatically, or the API)
 //   conversation.reopened    its ticket was reopened (the customer wrote again, a person, or the API)
+//   conversation.rated       the customer answered the rating request of a closed ticket (1 to 5)
+//   conversation.summarized  the AI summary of a closed ticket is ready (only when the account uses AI)
 //   payment.paid             the gateway confirmed a payment link was paid in full (payments/payment.service)
 //   payment.expired          a payment link ran out unpaid
 //   payment.canceled         the team withdrew an unpaid payment link
@@ -22,7 +27,14 @@ const logger = require('../../utils/logger');
 const { phoneOf } = require('../channels/channel.kinds');
 
 const PAYMENT_EVENTS = { paid: 'payment.paid', expired: 'payment.expired', canceled: 'payment.canceled' };
-const EVENT_TYPES = ['message.received', 'conversation.assigned', 'conversation.unassigned', 'conversation.closed', 'conversation.reopened', ...Object.values(PAYMENT_EVENTS)];
+const EVENT_TYPES = [
+  'message.received', 'message.status',
+  'conversation.opened', 'conversation.assigned', 'conversation.unassigned', 'conversation.closed', 'conversation.reopened',
+  'conversation.rated', 'conversation.summarized',
+  ...Object.values(PAYMENT_EVENTS)
+];
+// Delivery statuses Meta reports for a sent message, in the order they happen (failed can follow any)
+const MESSAGE_STATUSES = ['sent', 'delivered', 'read', 'failed'];
 const TEST_EVENT = 'webhook.test';
 const CHANNEL_TYPES = { META_CLOUD: 'whatsapp', BAILEYS: 'whatsapp_qr', WEBCHAT: 'webchat', MESSENGER: 'messenger', INSTAGRAM: 'instagram', TIKTOK: 'tiktok' };
 const CHANNEL_FIELDS = { id: true, name: true, providerType: true, phoneNumber: true, displayPhoneNumber: true };
@@ -225,6 +237,50 @@ async function qrMessageReceived(tenantId, msg) {
   });
 }
 
+// ─── message.status ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Meta reported a delivery status for a message one of the account's Meta Cloud numbers sent
+ * (workers/meta.webhook.worker.js): statusUpdate is Meta's own status object. Every status Meta reports is
+ * passed on, so one can repeat or come late (a "delivered" after "read"): receivers keep the furthest one.
+ * The message is found in Live Chat when it is there (thread_id, id); a message sent outside it (an API
+ * send, a campaign) still has its external_id, the metaMessageId the API answered with.
+ */
+function messageStatus(tenantId, { channelId, statusUpdate = {} }) {
+  const { id: externalId, status, recipient_id: recipient, timestamp, errors } = statusUpdate;
+  if (!externalId || !MESSAGE_STATUSES.includes(status)) return Promise.resolve(null);
+  return publish(tenantId, 'message.status', async () => {
+    const prisma = require('../../config/prisma');
+    const ChatMessage = require('../../models/mongo/ChatMessage');
+    const ChatThread = require('../../models/mongo/ChatThread');
+    const [channel, chatMessage] = await Promise.all([
+      prisma.whatsAppChannel.findUnique({ where: { id: channelId }, select: CHANNEL_FIELDS }).catch(() => null),
+      ChatMessage.findOne({ metaMessageId: externalId }).select('threadId ticketId').lean().catch(() => null)
+    ]);
+    const thread = chatMessage?.threadId
+      ? await ChatThread.findById(chatMessage.threadId).select('contactPhone contactName').lean().catch(() => null)
+      : null;
+    const error = Array.isArray(errors) && errors[0] ? {
+      code: errors[0].code ?? null,
+      title: errors[0].title || null,
+      message: errors[0].message || errors[0].error_data?.details || null
+    } : null;
+    return {
+      thread_id: chatMessage?.threadId ? String(chatMessage.threadId) : null,
+      ticket_id: chatMessage?.ticketId || null,
+      channel: channelInfo(channel, channelId),
+      contact: thread ? contactInfo(thread, channel) : { address: recipient || null, phone: recipient || null, name: null },
+      message: {
+        id: chatMessage ? String(chatMessage._id) : null,
+        external_id: externalId,
+        status,
+        error,
+        timestamp: tsOf(timestamp)
+      }
+    };
+  });
+}
+
 // ─── conversation.* ────────────────────────────────────────────────────────────────────────────────
 
 /** What every conversation event carries about the ticket, its conversation and who has it */
@@ -275,6 +331,25 @@ function conversationClosed(tenantId, ticket, { by = 'agent', resolution = null 
 /** by: customer (wrote again), agent, api or system */
 function conversationReopened(tenantId, ticket, { by = 'agent' } = {}) {
   return publish(tenantId, 'conversation.reopened', () => conversationData(tenantId, ticket, { reopened_by: by }));
+}
+
+/** A new ticket on the conversation. by: customer (their message opened it), agent, api or flow */
+function conversationOpened(tenantId, ticket, { by = 'customer' } = {}) {
+  return publish(tenantId, 'conversation.opened', () => conversationData(tenantId, ticket, { opened_by: by }));
+}
+
+/** The customer rated the closed ticket (1 to 5), answering Wakeel's rating request */
+function conversationRated(tenantId, ticket, { rating } = {}) {
+  const value = Number(rating);
+  if (!Number.isInteger(value) || value < 1 || value > 5) return Promise.resolve(null);
+  return publish(tenantId, 'conversation.rated', () => conversationData(tenantId, ticket, { rating: value }));
+}
+
+/** The AI summary of a closed ticket, written a few seconds after the close (tickets.service _afterClose) */
+function conversationSummarized(tenantId, ticket, { summary } = {}) {
+  const text = String(summary || '').trim();
+  if (!text) return Promise.resolve(null);
+  return publish(tenantId, 'conversation.summarized', () => conversationData(tenantId, ticket, { summary: text }));
 }
 
 // ─── payment.* ─────────────────────────────────────────────────────────────────────────────────────
@@ -332,9 +407,14 @@ module.exports = {
   messageReceived,
   qrMessageReceived,
   describeBaileysMessage,
+  messageStatus,
+  MESSAGE_STATUSES,
+  conversationOpened,
   conversationAssigned,
   conversationUnassigned,
   conversationClosed,
   conversationReopened,
+  conversationRated,
+  conversationSummarized,
   paymentChanged
 };
