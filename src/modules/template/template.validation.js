@@ -18,7 +18,10 @@ const sendTemplateSchema = Joi.object({
     'string.pattern.base': 'Phone number must contain only digits'
   }),
   templateId: Joi.string().uuid().required(),
-  variables: Joi.object().pattern(Joi.string(), Joi.string().allow('')).optional()
+  variables: Joi.object().pattern(Joi.string(), Joi.string().allow('')).optional(),
+  // The QR number to send from (GET /api/whatsapp/numbers); without it, the account's default number
+  channelId: Joi.string().max(64).optional(),
+  channel_id: Joi.string().max(64).optional()
 });
 
 module.exports = {

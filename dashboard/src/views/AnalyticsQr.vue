@@ -2,7 +2,7 @@
   <div class="p-6 max-w-6xl mx-auto" :dir="isAr ? 'rtl' : 'ltr'">
     <div class="mb-5">
       <h1 class="text-2xl font-bold text-slate-800">{{ isAr ? 'تحليلات الربط العادي' : 'QR Connection Analytics' }}</h1>
-      <p class="text-slate-500 mt-1">{{ isAr ? 'الرسائل المرسلة عبر الـ API والحملات على رقم الواتساب المربوط بالـ QR.' : 'API messages and campaigns sent through your QR-linked WhatsApp number.' }}</p>
+      <p class="text-slate-500 mt-1">{{ isAr ? 'الرسائل المرسلة عبر الـ API والحملات على أرقام الواتساب المربوطة بالـ QR، لكل رقم أو لجميعها.' : 'API messages and campaigns sent through your QR-linked WhatsApp numbers, per number or all together.' }}</p>
     </div>
 
     <div class="flex flex-wrap items-center gap-3 mb-5">
@@ -16,6 +16,10 @@
           :class="days === p.days ? 'bg-slate-800 text-white' : 'bg-transparent text-slate-500 hover:text-slate-800'"
         >{{ p.label }}</button>
       </div>
+      <select v-if="numberOptions.length > 1" v-model="channelId" @change="load" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm outline-none focus:border-[#FF6600]">
+        <option value="">{{ isAr ? 'كل الأرقام' : 'All numbers' }}</option>
+        <option v-for="ch in numberOptions" :key="ch.id" :value="ch.id">{{ numberLabel(ch) }}</option>
+      </select>
       <span class="text-xs text-slate-400">{{ isAr ? `النسب مقارنة بالـ ${days} يوماً السابقة` : `Changes vs the previous ${days} days` }}</span>
     </div>
 
@@ -35,7 +39,10 @@
             <div class="text-xs text-slate-400 font-semibold">{{ isAr ? 'حالة الربط' : 'Connection' }}</div>
             <div class="font-bold text-slate-800">
               {{ connected ? (isAr ? 'متصل' : 'Connected') : (isAr ? 'غير متصل' : 'Disconnected') }}
-              <template v-if="data.connection.phone"><span class="text-slate-400 font-normal text-sm"> · </span><span class="text-slate-500 font-normal text-sm" dir="ltr">+{{ data.connection.phone }}</span></template>
+              <span v-if="!data.channelId && data.connection.total > 1" class="text-slate-500 font-normal text-sm">
+                ({{ isAr ? `${data.connection.connected} من ${data.connection.total} أرقام متصلة` : `${data.connection.connected} of ${data.connection.total} numbers connected` }})
+              </span>
+              <template v-else-if="data.connection.phone"><span class="text-slate-400 font-normal text-sm"> · </span><span class="text-slate-500 font-normal text-sm" dir="ltr">+{{ data.connection.phone }}</span></template>
             </div>
             <router-link v-if="!connected" to="/connect" class="text-xs font-semibold text-[#FF6600]">{{ isAr ? 'إعادة الربط' : 'Reconnect' }}</router-link>
           </div>
@@ -156,6 +163,13 @@ const isAr = computed(() => locale.value === 'ar')
 const fmt = useAnalyticsFormat(isAr)
 
 const days = ref(30)
+// One QR number, or '' for every number this person may see (removed numbers stay: their history)
+const channelId = ref('')
+const numberOptions = computed(() => data.value?.connection?.channels || [])
+const numberLabel = (ch) => {
+  const label = [ch.name, ch.phoneNumber ? `+${ch.phoneNumber}` : ''].filter(Boolean).join(' · ') || (isAr.value ? 'رقم باركود' : 'QR number')
+  return ch.status === 'REMOVED' ? `${label} (${isAr.value ? 'محذوف' : 'removed'})` : label
+}
 const data = ref(null)
 const loading = ref(true)
 const error = ref('')
@@ -192,7 +206,7 @@ const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    const res = await axios.get('/api/v1/analytics/qr', { params: { days: days.value } })
+    const res = await axios.get('/api/v1/analytics/qr', { params: { days: days.value, channelId: channelId.value || undefined } })
     data.value = res.data.data
   } catch (err) {
     data.value = null

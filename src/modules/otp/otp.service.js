@@ -1,12 +1,14 @@
 const { redisClient } = require('../../config/redis');
 const whatsappService = require('../whatsapp/whatsapp.service');
+const qrNumbers = require('../whatsapp/qr.numbers');
 const billingService = require('../billing/billing.service');
 const logger = require('../../utils/logger');
 
 const prisma = require('../../config/prisma');
 
 class OTPService {
-  async sendOTP(tenantId, phone) {
+  /** channelId: the QR number to send from (the account's default number when left out) */
+  async sendOTP(tenantId, phone, channelId = null) {
     // 0. Check Billing Limit
     const canSend = await billingService.checkLimit(tenantId);
     if (!canSend) {
@@ -23,13 +25,15 @@ class OTPService {
     const redisKey = `otp:${tenantId}:${phone}`;
     await redisClient.set(redisKey, code, 'EX', 300);
 
-    // 4. Send via WhatsApp
+    // 4. Send via WhatsApp, from the number named or the default one (kept in the log for its reports)
+    const number = channelId ? await qrNumbers.get(tenantId, channelId) : await qrNumbers.defaultNumber(tenantId);
+    const numberId = number ? number.id : null;
     try {
-      await whatsappService.sendTextMessage(tenantId, phone, message);
+      await whatsappService.sendTextMessage(tenantId, phone, message, numberId);
       
       // 5. Log the message success
       await prisma.messageLog.create({
-        data: { tenantId, phone, messageType: 'OTP', status: 'SENT' }
+        data: { tenantId, channelId: numberId, phone, messageType: 'OTP', status: 'SENT' }
       });
       
       // 6. Increment usage
@@ -40,7 +44,7 @@ class OTPService {
       // Log the failure
       await prisma.messageLog.create({
         data: {
-          tenantId, phone, messageType: 'OTP', status: 'FAILED',
+          tenantId, channelId: numberId, phone, messageType: 'OTP', status: 'FAILED',
           errorMessage: error.message || 'WhatsApp sending failed'
         }
       });

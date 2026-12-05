@@ -9,6 +9,7 @@ const { apiKeyMiddleware } = require('../../middleware/apiKey.middleware');
 const { authMiddleware, requirePermission, requireAnyPermission } = require('../../middleware/auth.middleware');
 const { messageRateLimiter } = require('../../middleware/rateLimiter.middleware');
 const requireFeature = require('../../middleware/requireFeature');
+const { channelGuard, ownQrNumber } = require('../channels/channel.access');
 
 const router = express.Router();
 
@@ -27,7 +28,7 @@ const storage = multer.diskStorage({
 const upload = multer({ storage: storage });
 
 // The send endpoint must use apiKeyMiddleware so API clients can use it
-router.post('/send', apiKeyMiddleware, requirePermission('can_send_message'), validate(sendTemplateSchema), messageRateLimiter, templateController.sendTemplateMessage);
+router.post('/send', apiKeyMiddleware, requirePermission('can_send_message'), validate(sendTemplateSchema), channelGuard, ownQrNumber, messageRateLimiter, templateController.sendTemplateMessage);
 
 // The CRUD routes should use authMiddleware (JWT) and TEMPLATES feature
 router.use(authMiddleware);

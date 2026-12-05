@@ -136,7 +136,7 @@ router.beforeEach((to, from, next) => {
       '/logs': perms.can_view_logs,
       '/billing': perms.can_view_billing,
       '/settings': perms.can_manage_settings,
-      '/connect': perms.can_manage_settings,
+      '/connect': perms.can_manage_settings || perms.can_link_own_number, // an employee links their own QR number there
       '/connect-meta': perms.can_manage_settings,
       '/live-chat': perms.can_view_live_chat,
       '/google-connected': perms.can_view_live_chat,

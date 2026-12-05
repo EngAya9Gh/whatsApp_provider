@@ -235,6 +235,10 @@
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Extra WhatsApp number</label>
                 <input v-model="form.addonNumberPrice" type="number" step="0.01" min="0" placeholder="Not for sale" class="w-full bg-white border border-slate-200 text-slate-900 text-sm rounded-lg block p-2 outline-none font-mono" />
               </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Extra QR number (رقم باركود إضافي)</label>
+                <input v-model="form.addonQrNumberPrice" type="number" step="0.01" min="0" placeholder="Not for sale" class="w-full bg-white border border-slate-200 text-slate-900 text-sm rounded-lg block p-2 outline-none font-mono" />
+              </div>
             </div>
             <p class="text-xs text-slate-500 mt-2">Empty = not for sale. The first invoice covers the rest of the month (+ VAT); the add-on turns on when it is marked paid. Include active add-ons in the monthly invoice.</p>
           </div>
@@ -378,6 +382,7 @@ const form = ref({
   aiOutputPricePerMillionUsd: '',
   addonUserPrice: '',
   addonNumberPrice: '',
+  addonQrNumberPrice: '',
   channelPriceWebchat: '',
   channelPriceInstagram: '',
   channelPriceMessenger: '',
@@ -432,7 +437,7 @@ const saveSettings = async () => {
     dataToSave.serviceBaseCost = parseFloat(dataToSave.serviceBaseCost)
     dataToSave.serviceMarkupPercent = parseFloat(dataToSave.serviceMarkupPercent)
     // Empty AI prices stay empty (the AI usage page then shows no cost)
-    for (const k of ['aiInputPricePerMillionUsd', 'aiOutputPricePerMillionUsd', 'addonUserPrice', 'addonNumberPrice', 'channelPriceWebchat', 'channelPriceInstagram', 'channelPriceMessenger', 'channelPriceTiktok']) {
+    for (const k of ['aiInputPricePerMillionUsd', 'aiOutputPricePerMillionUsd', 'addonUserPrice', 'addonNumberPrice', 'addonQrNumberPrice', 'channelPriceWebchat', 'channelPriceInstagram', 'channelPriceMessenger', 'channelPriceTiktok']) {
       dataToSave[k] = dataToSave[k] === '' || dataToSave[k] === null ? null : parseFloat(dataToSave[k])
     }
     // Retention periods are whole days; empty = keep forever

@@ -3,7 +3,7 @@
   "info": {
     "title": "Wakeel API",
     "version": "1.0.0",
-    "description": "Wakeel's API lets your own system (CRM, ERP, online shop, custom app) send WhatsApp messages, run OTP\nverification, read and answer the conversations of your inbox, keep contacts in sync and follow tickets.\n\nواجهة وكيل تتيح لنظامك (CRM أو ERP أو متجر أو تطبيق) إرسال رسائل واتساب، والتحقق برمز OTP، وقراءة محادثات\nصندوق الوارد والرد عليها، ومزامنة جهات الاتصال، ومتابعة التذاكر.\n\n## Authentication\nCreate a key on the dashboard page **API Keys**. Send it with every request:\n\n```\nAuthorization: Bearer sk_your_api_key\n```\n\nA key acts as the account owner: it reaches every number and every conversation of the account. Keep it on\nyour server, never in a browser or mobile app. A dashboard login token (JWT) is accepted on the same\nendpoints, with that person's permissions.\n\n## Numbers (channels)\nAn account can have several numbers: QR-connected numbers (the WhatsApp app scanned a code) and Meta Cloud\nAPI numbers. `GET /api/v1/channels` lists them. Sending endpoints take an optional `channelId`; without it,\nthe message goes out from the QR-connected number. Meta Cloud numbers must be named with `channelId`.\n\n## Responses and errors\nSuccess answers are JSON with `\"success\": true`. Failures carry an HTTP status and one of two bodies:\n`{\"error\": {\"message\": \"...\", \"code\": \"...\"}}` (the `code` is present for some cases, e.g.\n`REPLY_WINDOW_CLOSED`, `CHANNEL_NOT_ALLOWED`), or `{\"error\": \"...\"}` for field validation.\n\n| Status | Meaning |\n|---|---|\n| 400 | A field is missing or invalid, or the action is not possible now |\n| 401 | Missing or invalid key |\n| 402 | The plan's monthly message limit is reached |\n| 403 | The account is disabled, the feature is not in the plan, or the number is not yours |\n| 404 | Not found |\n| 429 | Rate limit: 30 messages per minute to one recipient; 3 OTPs per 15 minutes to one phone. Headers X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After say when to retry |\n\n## Webhooks (Wakeel calling you)\nOne format for every channel: WhatsApp (Meta Cloud and QR numbers), Instagram, Messenger, TikTok and the\nwebsite widget. Register an HTTPS endpoint on **Developer Tools → Signed webhooks**, or from your own system\nwith an API key (`POST /api/v1/webhooks`, tag **Webhooks** below). The answer shows the endpoint's signing\n`secret` **once**: store it.\n\n| Event | Sent when |\n|---|---|\n| `message.received` | A customer sent a message, on any channel |\n| `message.status` | A message sent from a WhatsApp Meta Cloud number was sent, delivered, read or failed (Live Chat, the API, campaigns, automatic replies). One per status: an account that sends campaigns gets many |\n| `conversation.opened` | A ticket was opened on the conversation: the customer wrote, a person or a flow opened it, or the API |\n| `conversation.assigned` | A person has the conversation now (a human took over): the team's routing, assigned by hand, taken by an agent, a flow's hand-off, or the API. From a flow's hand-off to a team nobody could take yet, `assignee` is null and `team` is set |\n| `conversation.unassigned` | The person was removed from the conversation |\n| `conversation.closed` | Its ticket was closed (by a person, automatically after silence, or the API) |\n| `conversation.reopened` | Its ticket was reopened (the customer wrote again, a person, or the API) |\n| `conversation.rated` | The customer rated the closed ticket, from 1 to 5 |\n| `conversation.summarized` | The AI summary of a closed ticket is ready, a few seconds after the close (accounts that use AI) |\n| `payment.paid` | A payment link sent from Live Chat was paid in full, as confirmed by the business's own gateway (Moyasar or Tap). `data.payment.reference` is the order number the team typed with the link |\n| `payment.expired` | A payment link ran out unpaid |\n| `payment.canceled` | The team withdrew an unpaid payment link |\n| `webhook.test` | You pressed \"Send test\" (or called `POST /api/v1/webhooks/{id}/test`) |\n\nEvery call is a `POST` with a JSON body in the same envelope:\n\n```json\n{\n  \"id\": \"evt_5f1c2e9a7b3d4c6e8f0a1b2c\",\n  \"type\": \"message.received\",\n  \"created_at\": \"2026-11-30T09:30:00.000Z\",\n  \"account_id\": \"<your account id>\",\n  \"data\": { \"...\": \"depends on the type, see Webhooks at the end of this page\" }\n}\n```\n\nHeaders: `X-Wakeel-Event` (the type), `X-Wakeel-Delivery` (one id per event and endpoint, the same on\nevery retry: skip a delivery you already handled), and `X-Wakeel-Signature`.\n\n**Verify the signature.** `X-Wakeel-Signature: t=<unix seconds>,v1=<hex>` where the hex is\nHMAC-SHA256 of `\"<t>.<raw body>\"` with your secret. Compute it over the raw body exactly as received (not\nre-serialised JSON), compare in constant time with every `v1` (after a secret rotation there are two, for\n24 hours), and refuse a `t` older than 5 minutes.\n\n```js\n// Node.js (Express): app.post('/wakeel', express.raw({ type: 'application/json' }), handler)\nconst crypto = require('crypto');\nfunction isFromWakeel(req, secret) {\n  const header = req.get('X-Wakeel-Signature') || '';\n  const t = (header.match(/t=(\\d+)/) || [])[1];\n  const sigs = [...header.matchAll(/v1=([0-9a-f]{64})/g)].map(m => m[1]);\n  if (!t || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;\n  const expected = crypto.createHmac('sha256', secret).update(t + '.' + req.body.toString('utf8')).digest('hex');\n  return sigs.some(s => crypto.timingSafeEqual(Buffer.from(s, 'hex'), Buffer.from(expected, 'hex')));\n}\n```\n\n```php\n// PHP\n$body = file_get_contents('php://input');\npreg_match('/t=(\\d+)/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $t);\npreg_match_all('/v1=([0-9a-f]{64})/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $v1);\n$expected = hash_hmac('sha256', ($t[1] ?? '') . '.' . $body, $secret);\n$valid = isset($t[1]) && abs(time() - (int) $t[1]) <= 300\n  && count(array_filter($v1[1], fn ($s) => hash_equals($expected, $s))) > 0;\n```\n\n```python\n# Python (Flask: body = request.get_data())\nimport hmac, hashlib, re, time\ndef is_from_wakeel(header, body, secret):\n    t = re.search(r\"t=(\\d+)\", header or \"\")\n    if not t or abs(time.time() - int(t.group(1))) > 300:\n        return False\n    expected = hmac.new(secret.encode(), t.group(1).encode() + b\".\" + body, hashlib.sha256).hexdigest()\n    return any(hmac.compare_digest(expected, s) for s in re.findall(r\"v1=([0-9a-f]{64})\", header))\n```\n\n**Answer fast, retries.** Answer with any `2xx` within 10 seconds (queue the work and answer first).\nAnything else (another status, a timeout, a refused connection) is retried after 1 min, 5 min, 30 min,\n2 h, 5 h and 10 h: 7 attempts over about 17.5 hours. Events are not guaranteed to arrive in order: use\n`created_at`. Every delivery and its attempts are kept 30 days (`GET /api/v1/webhooks/{id}/deliveries`),\nand one can be sent again (`…/resend`). An endpoint that keeps failing for more than 24 hours (20 failed\nattempts or more in a row) is **disabled**: the dashboard shows why; turn it back on with\n`PATCH /api/v1/webhooks/{id}` `{\"enabled\": true}`.\n\n**Replying.** With `data.thread_id`: `POST /api/v1/chat/threads/{thread_id}/messages` (any channel of Live\nChat). Messages to a QR number have no conversation in Wakeel (`thread_id` is null): send with\n`POST /api/v1/message/send` to `data.contact.phone`.\n\n**A bot and a human team.** When `conversation.assigned` arrives (or `message.received` has a non-null\n`data.assignee`), a person has the conversation: stop answering automatically until\n`conversation.unassigned` or `conversation.closed`. If the team's routing assigns every new conversation at\nonce, `conversation.assigned` follows the first message right away: set the team's routing to manual to let\nthe bot answer first and hand over with `POST /api/v1/tickets/{id}/assign`. Turn off Wakeel's own automatic\nreplies (flows, auto replies, AI agent) on the channels your bot answers, so that only one of them replies;\n`data.flow_handled` is true when a Wakeel flow already answered a message.\n\nNot sent as `message.received`: answers to Wakeel's rating request (they come as `conversation.rated`), messages Meta's own AI agent\nanswers (standby), WhatsApp QR groups and status updates.",
+    "description": "Wakeel's API lets your own system (CRM, ERP, online shop, custom app) send WhatsApp messages, run OTP\nverification, read and answer the conversations of your inbox, keep contacts in sync and follow tickets.\n\nواجهة وكيل تتيح لنظامك (CRM أو ERP أو متجر أو تطبيق) إرسال رسائل واتساب، والتحقق برمز OTP، وقراءة محادثات\nصندوق الوارد والرد عليها، ومزامنة جهات الاتصال، ومتابعة التذاكر.\n\n## Authentication\nCreate a key on the dashboard page **API Keys**. Send it with every request:\n\n```\nAuthorization: Bearer sk_your_api_key\n```\n\nA key acts as the account owner: it reaches every number and every conversation of the account. Keep it on\nyour server, never in a browser or mobile app. A dashboard login token (JWT) is accepted on the same\nendpoints, with that person's permissions.\n\n## Numbers (channels)\nAn account can have several numbers: numbers linked by QR (the WhatsApp app scanned a code), as many as the\nplan allows, and Meta Cloud API numbers. `GET /api/v1/channels?include=qr` lists them all;\n`GET /api/whatsapp/numbers` lists the QR numbers with who works on each one. Sending endpoints take an\noptional `channelId`; without it, the message goes out from the default QR number (the oldest connected one).\nMeta Cloud numbers must be named with `channelId`. A team member limited to some numbers who leaves it out\nsends from their own QR number.\n\n## Responses and errors\nSuccess answers are JSON with `\"success\": true`. Failures carry an HTTP status and one of two bodies:\n`{\"error\": {\"message\": \"...\", \"code\": \"...\"}}` (the `code` is present for some cases, e.g.\n`REPLY_WINDOW_CLOSED`, `CHANNEL_NOT_ALLOWED`), or `{\"error\": \"...\"}` for field validation.\n\n| Status | Meaning |\n|---|---|\n| 400 | A field is missing or invalid, or the action is not possible now |\n| 401 | Missing or invalid key |\n| 402 | The plan's monthly message limit is reached |\n| 403 | The account is disabled, the feature is not in the plan, or the number is not yours |\n| 404 | Not found |\n| 429 | Rate limit: 30 messages per minute to one recipient; 3 OTPs per 15 minutes to one phone. Headers X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After say when to retry |\n\n## Webhooks (Wakeel calling you)\nOne format for every channel: WhatsApp (Meta Cloud and QR numbers), Instagram, Messenger, TikTok and the\nwebsite widget. Register an HTTPS endpoint on **Developer Tools → Signed webhooks**, or from your own system\nwith an API key (`POST /api/v1/webhooks`, tag **Webhooks** below). The answer shows the endpoint's signing\n`secret` **once**: store it.\n\n| Event | Sent when |\n|---|---|\n| `message.received` | A customer sent a message, on any channel |\n| `message.status` | A message sent from a WhatsApp Meta Cloud number was sent, delivered, read or failed (Live Chat, the API, campaigns, automatic replies). One per status: an account that sends campaigns gets many |\n| `conversation.opened` | A ticket was opened on the conversation: the customer wrote, a person or a flow opened it, or the API |\n| `conversation.assigned` | A person has the conversation now (a human took over): the team's routing, assigned by hand, taken by an agent, a flow's hand-off, or the API. From a flow's hand-off to a team nobody could take yet, `assignee` is null and `team` is set |\n| `conversation.unassigned` | The person was removed from the conversation |\n| `conversation.closed` | Its ticket was closed (by a person, automatically after silence, or the API) |\n| `conversation.reopened` | Its ticket was reopened (the customer wrote again, a person, or the API) |\n| `conversation.rated` | The customer rated the closed ticket, from 1 to 5 |\n| `conversation.summarized` | The AI summary of a closed ticket is ready, a few seconds after the close (accounts that use AI) |\n| `payment.paid` | A payment link sent from Live Chat was paid in full, as confirmed by the business's own gateway (Moyasar or Tap). `data.payment.reference` is the order number the team typed with the link |\n| `payment.expired` | A payment link ran out unpaid |\n| `payment.canceled` | The team withdrew an unpaid payment link |\n| `webhook.test` | You pressed \"Send test\" (or called `POST /api/v1/webhooks/{id}/test`) |\n\nEvery call is a `POST` with a JSON body in the same envelope:\n\n```json\n{\n  \"id\": \"evt_5f1c2e9a7b3d4c6e8f0a1b2c\",\n  \"type\": \"message.received\",\n  \"created_at\": \"2026-11-30T09:30:00.000Z\",\n  \"account_id\": \"<your account id>\",\n  \"data\": { \"...\": \"depends on the type, see Webhooks at the end of this page\" }\n}\n```\n\nHeaders: `X-Wakeel-Event` (the type), `X-Wakeel-Delivery` (one id per event and endpoint, the same on\nevery retry: skip a delivery you already handled), and `X-Wakeel-Signature`.\n\n**Verify the signature.** `X-Wakeel-Signature: t=<unix seconds>,v1=<hex>` where the hex is\nHMAC-SHA256 of `\"<t>.<raw body>\"` with your secret. Compute it over the raw body exactly as received (not\nre-serialised JSON), compare in constant time with every `v1` (after a secret rotation there are two, for\n24 hours), and refuse a `t` older than 5 minutes.\n\n```js\n// Node.js (Express): app.post('/wakeel', express.raw({ type: 'application/json' }), handler)\nconst crypto = require('crypto');\nfunction isFromWakeel(req, secret) {\n  const header = req.get('X-Wakeel-Signature') || '';\n  const t = (header.match(/t=(\\d+)/) || [])[1];\n  const sigs = [...header.matchAll(/v1=([0-9a-f]{64})/g)].map(m => m[1]);\n  if (!t || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;\n  const expected = crypto.createHmac('sha256', secret).update(t + '.' + req.body.toString('utf8')).digest('hex');\n  return sigs.some(s => crypto.timingSafeEqual(Buffer.from(s, 'hex'), Buffer.from(expected, 'hex')));\n}\n```\n\n```php\n// PHP\n$body = file_get_contents('php://input');\npreg_match('/t=(\\d+)/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $t);\npreg_match_all('/v1=([0-9a-f]{64})/', $_SERVER['HTTP_X_WAKEEL_SIGNATURE'] ?? '', $v1);\n$expected = hash_hmac('sha256', ($t[1] ?? '') . '.' . $body, $secret);\n$valid = isset($t[1]) && abs(time() - (int) $t[1]) <= 300\n  && count(array_filter($v1[1], fn ($s) => hash_equals($expected, $s))) > 0;\n```\n\n```python\n# Python (Flask: body = request.get_data())\nimport hmac, hashlib, re, time\ndef is_from_wakeel(header, body, secret):\n    t = re.search(r\"t=(\\d+)\", header or \"\")\n    if not t or abs(time.time() - int(t.group(1))) > 300:\n        return False\n    expected = hmac.new(secret.encode(), t.group(1).encode() + b\".\" + body, hashlib.sha256).hexdigest()\n    return any(hmac.compare_digest(expected, s) for s in re.findall(r\"v1=([0-9a-f]{64})\", header))\n```\n\n**Answer fast, retries.** Answer with any `2xx` within 10 seconds (queue the work and answer first).\nAnything else (another status, a timeout, a refused connection) is retried after 1 min, 5 min, 30 min,\n2 h, 5 h and 10 h: 7 attempts over about 17.5 hours. Events are not guaranteed to arrive in order: use\n`created_at`. Every delivery and its attempts are kept 30 days (`GET /api/v1/webhooks/{id}/deliveries`),\nand one can be sent again (`…/resend`). An endpoint that keeps failing for more than 24 hours (20 failed\nattempts or more in a row) is **disabled**: the dashboard shows why; turn it back on with\n`PATCH /api/v1/webhooks/{id}` `{\"enabled\": true}`.\n\n**Replying.** With `data.thread_id`: `POST /api/v1/chat/threads/{thread_id}/messages` (any channel of Live\nChat). Messages to a QR number have no conversation in Wakeel (`thread_id` is null): send with\n`POST /api/v1/message/send` to `data.contact.phone`.\n\n**A bot and a human team.** When `conversation.assigned` arrives (or `message.received` has a non-null\n`data.assignee`), a person has the conversation: stop answering automatically until\n`conversation.unassigned` or `conversation.closed`. If the team's routing assigns every new conversation at\nonce, `conversation.assigned` follows the first message right away: set the team's routing to manual to let\nthe bot answer first and hand over with `POST /api/v1/tickets/{id}/assign`. Turn off Wakeel's own automatic\nreplies (flows, auto replies, AI agent) on the channels your bot answers, so that only one of them replies;\n`data.flow_handled` is true when a Wakeel flow already answered a message.\n\nNot sent as `message.received`: answers to Wakeel's rating request (they come as `conversation.rated`), messages Meta's own AI agent\nanswers (standby), WhatsApp QR groups and status updates.",
     "contact": {
       "name": "Wakeel support"
     }
@@ -84,7 +84,7 @@
                   },
                   "channelId": {
                     "type": "string",
-                    "description": "Which of your numbers sends it (id from GET /api/v1/channels). Omit it to send from your QR-connected number. Meta Cloud numbers need it.",
+                    "description": "Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.",
                     "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
                   }
                 }
@@ -171,7 +171,7 @@
                   },
                   "channelId": {
                     "type": "string",
-                    "description": "Which of your numbers sends it (id from GET /api/v1/channels). Omit it to send from your QR-connected number. Meta Cloud numbers need it.",
+                    "description": "Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.",
                     "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
                   }
                 }
@@ -259,7 +259,7 @@
                   },
                   "channelId": {
                     "type": "string",
-                    "description": "Which of your numbers sends it (id from GET /api/v1/channels). Omit it to send from your QR-connected number. Meta Cloud numbers need it.",
+                    "description": "Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.",
                     "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
                   }
                 }
@@ -362,7 +362,7 @@
                   },
                   "channelId": {
                     "type": "string",
-                    "description": "Which of your numbers sends it (id from GET /api/v1/channels). Omit it to send from your QR-connected number. Meta Cloud numbers need it.",
+                    "description": "Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.",
                     "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
                   }
                 }
@@ -503,7 +503,7 @@
                   },
                   "channelId": {
                     "type": "string",
-                    "description": "Which of your numbers sends it (id from GET /api/v1/channels). Omit it to send from your QR-connected number. Meta Cloud numbers need it.",
+                    "description": "Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.",
                     "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
                   }
                 }
@@ -610,7 +610,7 @@
                   },
                   "channelId": {
                     "type": "string",
-                    "description": "Which of your numbers sends it (id from GET /api/v1/channels). Omit it to send from your QR-connected number. Meta Cloud numbers need it.",
+                    "description": "Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.",
                     "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
                   }
                 }
@@ -700,7 +700,7 @@
                   },
                   "channelId": {
                     "type": "string",
-                    "description": "Which of your numbers sends it (id from GET /api/v1/channels). Omit it to send from your QR-connected number. Meta Cloud numbers need it.",
+                    "description": "Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.",
                     "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
                   },
                   "previewText": {
@@ -829,7 +829,7 @@
                   },
                   "channelId": {
                     "type": "string",
-                    "description": "Which of your numbers sends it (id from GET /api/v1/channels). Omit it to send from your QR-connected number. Meta Cloud numbers need it.",
+                    "description": "Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.",
                     "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
                   }
                 }
@@ -876,7 +876,7 @@
           "Templates"
         ],
         "summary": "Send a saved template",
-        "description": "Sends one of your saved templates (GET /api/v1/templates), filling its `{{variables}}`. A template with media is sent as image or PDF with the text as caption. Goes out from your QR-connected number.",
+        "description": "Sends one of your saved templates (GET /api/v1/templates), filling its `{{variables}}`. A template with media is sent as image or PDF with the text as caption. Goes out from the QR number named with `channelId`, or your default QR number.",
         "requestBody": {
           "required": true,
           "content": {
@@ -909,6 +909,11 @@
                       "name": "Sara",
                       "order": "1234"
                     }
+                  },
+                  "channelId": {
+                    "type": "string",
+                    "description": "Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.",
+                    "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
                   }
                 }
               }
@@ -1218,7 +1223,7 @@
           "OTP"
         ],
         "summary": "Send a one-time code",
-        "description": "Generates a 6-digit code, sends it over WhatsApp from your QR-connected number and keeps it for **5 minutes**. At most 3 codes per 15 minutes to one phone. The code itself is not returned: verify it with /api/v1/otp/verify.",
+        "description": "Generates a 6-digit code, sends it over WhatsApp from the QR number named with `channelId` (or your default QR number) and keeps it for **5 minutes**. At most 3 codes per 15 minutes to one phone. The code itself is not returned: verify it with /api/v1/otp/verify.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1234,6 +1239,11 @@
                     "pattern": "^\\+?[1-9]\\d{1,14}$",
                     "description": "E.164, with or without +",
                     "example": "966500000000"
+                  },
+                  "channelId": {
+                    "type": "string",
+                    "description": "The QR number to send from (GET /api/whatsapp/numbers). Omit it for your default QR number.",
+                    "example": "5b7c2e1a-3d4f-4a6b-8c9d-0e1f2a3b4c5d"
                   }
                 }
               }
@@ -2710,7 +2720,7 @@
           "Channels"
         ],
         "summary": "List your numbers and channels",
-        "description": "Every Live Chat channel of the account: QR-connected numbers (BAILEYS), Meta Cloud numbers (META_CLOUD), website widgets (WEBCHAT), Instagram, Messenger and TikTok accounts. Use the `id` as `channelId` elsewhere.",
+        "description": "Every Live Chat channel of the account: Meta Cloud numbers (META_CLOUD), website widgets (WEBCHAT), Instagram, Messenger and TikTok accounts; with `include=qr`, the numbers linked by QR (BAILEYS) too. Use the `id` as `channelId` elsewhere.",
         "responses": {
           "200": {
             "description": "Channels",
@@ -2743,7 +2753,590 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
+        },
+        "parameters": [
+          {
+            "name": "include",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "qr"
+              ]
+            },
+            "description": "`qr` adds the numbers linked by QR"
+          }
+        ]
+      }
+    },
+    "/api/whatsapp/numbers": {
+      "get": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "List your QR numbers",
+        "description": "The numbers linked by QR that you may see, with their state, who linked each one and who works on it (team members whose number it is, teams). `limits` is the plan's QR number limit (null for team members who do not manage numbers): every number not removed counts, whoever linked it.",
+        "responses": {
+          "200": {
+            "description": "QR numbers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/QrNumberList"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
         }
+      },
+      "post": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Link a new QR number",
+        "description": "Adds a number and starts its QR (read it from GET /api/whatsapp/numbers/{channelId}/qr and scan it in WhatsApp > Linked devices). 402 `LIMIT_REACHED` when the plan's QR numbers are used up: buy a QR number add-on in Billing. A team member allowed to link their own number gets it as their number; they link one only once (409 `OWN_NUMBER_EXISTS`: scan it again with /connect).",
+        "responses": {
+          "201": {
+            "description": "Linking started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "channelId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+                        },
+                        "status": {
+                          "type": "string",
+                          "const": "CONNECTING"
+                        },
+                        "number": {
+                          "$ref": "#/components/schemas/QrNumber"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "description": "Plan limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": {
+                    "code": "LIMIT_REACHED",
+                    "message": "Your plan includes 1 numbers linked by QR. Buy an add-on from Billing or upgrade the plan."
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 60,
+                    "description": "A label, e.g. Sales"
+                  },
+                  "members": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+                    },
+                    "description": "Team members who work on this number (their number becomes it)"
+                  }
+                }
+              },
+              "example": {
+                "name": "Sales",
+                "members": [
+                  "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/whatsapp/numbers/{channelId}": {
+      "put": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Rename a QR number or choose who works on it",
+        "description": "`members` replaces the team members on the number: each one's number becomes this one, and those left out lose it.",
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/QrNumber"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+            },
+            "description": "The QR number (`id` from GET /api/whatsapp/numbers)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 60
+                  },
+                  "members": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+                    }
+                  }
+                }
+              },
+              "example": {
+                "name": "Riyadh branch",
+                "members": []
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Remove a QR number",
+        "description": "Logs its phone out and takes it off the account: nobody works on it any more and it stops counting against the plan. Its messages and campaigns stay in the reports.",
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "channelId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+                        },
+                        "status": {
+                          "type": "string",
+                          "const": "REMOVED"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+            },
+            "description": "The QR number (`id` from GET /api/whatsapp/numbers)"
+          }
+        ]
+      }
+    },
+    "/api/whatsapp/numbers/{channelId}/connect": {
+      "post": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Scan a QR number again",
+        "description": "A new QR for the number; a phone linked on it is logged out first.",
+        "responses": {
+          "200": {
+            "description": "Linking started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "channelId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+                        },
+                        "status": {
+                          "type": "string",
+                          "const": "CONNECTING"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+            },
+            "description": "The QR number (`id` from GET /api/whatsapp/numbers)"
+          }
+        ]
+      }
+    },
+    "/api/whatsapp/numbers/{channelId}/disconnect": {
+      "post": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Unlink a QR number's phone",
+        "description": "Logs the phone out. The number stays on the account, ready to be scanned again.",
+        "responses": {
+          "200": {
+            "description": "Unlinked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "channelId": {
+                          "type": "string",
+                          "format": "uuid",
+                          "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+                        },
+                        "status": {
+                          "type": "string",
+                          "const": "DISCONNECTED"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+            },
+            "description": "The QR number (`id` from GET /api/whatsapp/numbers)"
+          }
+        ]
+      }
+    },
+    "/api/whatsapp/numbers/{channelId}/qr": {
+      "get": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "Read a QR number's code",
+        "description": "The QR to scan now (null when the number is connected or no linking was started) and the number's state. A new code comes every ~40 seconds: read it again until `status` is CONNECTED. `error` ALREADY_LINKED: the phone scanned is already linked on another of your numbers.",
+        "responses": {
+          "200": {
+            "description": "QR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "qr": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "CONNECTING",
+                            "CONNECTED",
+                            "DISCONNECTED"
+                          ]
+                        },
+                        "phoneNumber": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+            },
+            "description": "The QR number (`id` from GET /api/whatsapp/numbers)"
+          }
+        ]
+      }
+    },
+    "/api/whatsapp/numbers/{channelId}/groups": {
+      "get": {
+        "tags": [
+          "Channels"
+        ],
+        "summary": "List a QR number's WhatsApp groups",
+        "description": "The groups the number's phone is in. Send to a group with its `id` as `phone`.",
+        "responses": {
+          "200": {
+            "description": "Groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "example": "120363025246125486@g.us"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "participantsCount": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+            },
+            "description": "The QR number (`id` from GET /api/whatsapp/numbers)"
+          }
+        ]
       }
     },
     "/api/v1/meta/channels": {
@@ -5598,6 +6191,169 @@
             "type": "string",
             "format": "date-time",
             "example": "2026-11-28T09:30:00.000Z"
+          }
+        }
+      },
+      "QrNumber": {
+        "type": "object",
+        "description": "A number linked by QR",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+          },
+          "name": {
+            "type": "string",
+            "example": "Sales"
+          },
+          "phoneNumber": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "966500000000"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "CONNECTING",
+              "CONNECTED",
+              "DISCONNECTED"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ALREADY_LINKED: the phone scanned is already linked on another of your numbers"
+          },
+          "linkedBy": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The team member who linked it (null = the owner)",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "members": {
+            "type": "array",
+            "description": "Team members whose number it is",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "example": "2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "isActive": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "teams": {
+            "type": "array",
+            "description": "Teams that own it",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "example": "66a1f2c3d4e5f67890123456"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-11-28T09:30:00.000Z"
+          }
+        }
+      },
+      "QrNumberList": {
+        "type": "object",
+        "properties": {
+          "numbers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QrNumber"
+            }
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "included": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "extra": {
+                "type": "integer"
+              },
+              "limit": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "null = no limit"
+              },
+              "used": {
+                "type": "integer"
+              },
+              "price": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Monthly price of one more QR number (SAR, before VAT); null = not for sale"
+              }
+            }
+          },
+          "me": {
+            "type": "object",
+            "properties": {
+              "canManage": {
+                "type": "boolean"
+              },
+              "canLinkOwn": {
+                "type": "boolean"
+              },
+              "ownNumberId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "hasOtherNumber": {
+                "type": "boolean"
+              }
+            }
           }
         }
       },

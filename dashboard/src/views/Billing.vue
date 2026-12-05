@@ -127,8 +127,8 @@
       </div>
       <div v-if="addonQuote" class="addon-quote">
         <p>{{ isAr
-          ? `${addonQuote.quantity} × ${addonQuote.kind === 'USERS' ? 'موظف إضافي' : 'رقم إضافي'} لبقية هذا الشهر (${addonQuote.firstPeriod.daysLeft} من ${addonQuote.firstPeriod.daysInMonth} يوم): ${money(addonQuote.subtotal)} + ضريبة ${money(addonQuote.tax)} = ${money(addonQuote.total)} ريال. تصلك فاتورة، وتتفعّل الإضافة بعد الدفع. بعدها تُضاف لفاتورتك الشهرية.`
-          : `${addonQuote.quantity} × extra ${addonQuote.kind === 'USERS' ? 'team member' : 'number'} for the rest of this month (${addonQuote.firstPeriod.daysLeft}/${addonQuote.firstPeriod.daysInMonth} days): ${money(addonQuote.subtotal)} + VAT ${money(addonQuote.tax)} = ${money(addonQuote.total)} SAR. You get an invoice; the add-on turns on once it is paid, then joins your monthly invoice.` }}</p>
+          ? `${addonQuote.quantity} × ${ADDON_NAMES[addonQuote.kind]?.one.ar || 'رقم إضافي'} لبقية هذا الشهر (${addonQuote.firstPeriod.daysLeft} من ${addonQuote.firstPeriod.daysInMonth} يوم): ${money(addonQuote.subtotal)} + ضريبة ${money(addonQuote.tax)} = ${money(addonQuote.total)} ريال. تصلك فاتورة، وتتفعّل الإضافة بعد الدفع. بعدها تُضاف لفاتورتك الشهرية.`
+          : `${addonQuote.quantity} × extra ${ADDON_NAMES[addonQuote.kind]?.one.en || 'number'} for the rest of this month (${addonQuote.firstPeriod.daysLeft}/${addonQuote.firstPeriod.daysInMonth} days): ${money(addonQuote.subtotal)} + VAT ${money(addonQuote.tax)} = ${money(addonQuote.total)} SAR. You get an invoice; the add-on turns on once it is paid, then joins your monthly invoice.` }}</p>
         <div class="addon-actions">
           <button type="button" class="ghost" @click="addonQuote = null">{{ isAr ? 'إلغاء' : 'Cancel' }}</button>
           <button type="button" :disabled="buying" @click="buyAddon">{{ buying ? '…' : (isAr ? 'أنشئ الفاتورة' : 'Create the invoice') }}</button>
@@ -323,7 +323,12 @@ const applyCoupon = async (inv) => {
 
 // Plan limits and add-ons
 const addonData = ref(null)
-const addonQty = ref({ USERS: 1, NUMBERS: 1 })
+const addonQty = ref({ USERS: 1, NUMBERS: 1, QR_NUMBERS: 1 })
+const ADDON_NAMES = {
+  USERS: { ar: 'الموظفون', en: 'Team members', one: { ar: 'موظف إضافي', en: 'team member' } },
+  NUMBERS: { ar: 'أرقام واتساب الرسمية', en: 'Official WhatsApp numbers', one: { ar: 'رقم إضافي', en: 'number' } },
+  QR_NUMBERS: { ar: 'أرقام الباركود', en: 'QR numbers', one: { ar: 'رقم باركود إضافي', en: 'QR number' } }
+}
 const addonQuote = ref(null)
 const addonMsg = ref('')
 const buying = ref(false)
@@ -332,7 +337,7 @@ const addonCards = computed(() => {
   if (!l) return []
   return Object.entries(l)
     .filter(([, v]) => v.limit !== null || v.price !== null)
-    .map(([kind, v]) => ({ kind, ...v, name: kind === 'USERS' ? (isAr.value ? 'الموظفون' : 'Team members') : (isAr.value ? 'أرقام واتساب الرسمية' : 'Official WhatsApp numbers') }))
+    .map(([kind, v]) => ({ kind, ...v, name: ADDON_NAMES[kind]?.[isAr.value ? 'ar' : 'en'] || kind }))
 })
 const loadAddons = async () => {
   try { addonData.value = (await axios.get('/api/billing/addons')).data.data } catch { addonData.value = null }

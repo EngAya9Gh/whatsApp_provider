@@ -27,7 +27,12 @@ class AnalyticsController {
 
   async getQr(req, res, next) {
     try {
-      const data = await analyticsService.getQrAnalytics(req.tenant.id, { days: req.query.days });
+      const { allowedChannelIds } = require('../channels/channel.access');
+      const data = await analyticsService.getQrAnalytics(req.tenant.id, {
+        days: req.query.days,
+        channelId: req.query.channelId || null,
+        allowedIds: await allowedChannelIds(req)
+      });
       res.json({ success: true, data });
     } catch (error) {
       next(error);

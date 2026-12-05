@@ -15,83 +15,15 @@
               : (isAr ? 'الربط عبر الباركود' : 'QR Code Connection') }}</h1>
             <p class="hero-sub">{{ showMeta
               ? (isAr ? 'اربط أرقامك عبر واجهة واتساب للأعمال الرسمية من Meta' : 'Connect your numbers through the official WhatsApp Business Platform from Meta')
-              : (isAr ? 'اربط جلسة واتساب عبر مسح رمز QR' : 'Link a WhatsApp session by scanning a QR code') }}</p>
+              : (isAr ? 'اربط أرقام واتساب عبر مسح رمز QR، وخصّص كل رقم لموظفيه' : 'Link WhatsApp numbers by scanning a QR code, and give each number to its team members') }}</p>
           </div>
         </div>
       </div>
     </div>
 
     <div class="cn-body">
-      <!-- 1. Web QR Connection (its own page: /connect) -->
-      <div v-if="showQr" class="cn-card">
-        <div class="card-head">
-          <div class="ch-left">
-            <div class="ch-icon qr">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-            </div>
-            <div>
-              <h2 class="ch-title">Web QR Connection (Standard)</h2>
-              <p class="ch-sub">Best for standard text and media messaging without strict Meta template approvals.</p>
-            </div>
-          </div>
-          <span :class="['status-badge', status === 'CONNECTED' ? 'bg-success' : 'bg-idle']">
-            <span class="pulse" v-if="status === 'CONNECTED'"></span>
-            {{ status }}
-          </span>
-        </div>
-
-        <div class="card-body">
-          <div v-if="status === 'CONNECTED'" class="state-connected">
-            <div class="sc-icon">✅</div>
-            <div class="sc-info">
-              <span class="sc-lbl">WhatsApp Phone Number</span>
-              <strong class="sc-val">{{ phone }}</strong>
-            </div>
-            
-            <div class="groups-section">
-              <div class="groups-header">
-                <h3>Your WhatsApp Groups</h3>
-                <button @click="fetchGroups" class="btn-fetch-groups" :disabled="loadingGroups">
-                  {{ loadingGroups ? 'Fetching...' : 'Fetch Groups' }}
-                </button>
-              </div>
-              <div v-if="groups.length > 0" class="groups-search" style="margin-bottom: 12px;">
-                <input type="text" v-model="searchGroupQuery" placeholder="Search groups by name or ID..." style="width: 100%; padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 14px;" />
-              </div>
-              <div v-if="filteredGroups.length > 0" class="groups-list">
-                <div v-for="group in filteredGroups" :key="group.id" class="group-item">
-                  <div class="group-info">
-                    <strong>{{ group.name || 'Unnamed Group' }}</strong>
-                    <span class="group-id">{{ group.id }}</span>
-                  </div>
-                  <div class="group-meta">
-                    <span class="group-badge">👥 {{ group.participantsCount || 0 }} Members</span>
-                  </div>
-                </div>
-              </div>
-              <div v-else-if="groupsFetched" class="groups-empty">
-                No groups found for this WhatsApp account.
-              </div>
-            </div>
-
-            <button @click="disconnect" class="btn-disconnect mt-4">Disconnect QR Session</button>
-          </div>
-
-          <div v-else-if="status === 'CONNECTING'" class="state-qr">
-            <p class="qr-inst">Open WhatsApp on your phone &gt; Linked Devices &gt; Link a Device.</p>
-            <div class="qr-box">
-              <qrcode-vue v-if="qrCode" :value="qrCode" :size="220" level="H" />
-              <div v-else class="qr-loading">Generating QR Code...</div>
-            </div>
-          </div>
-
-          <div v-else class="state-idle">
-            <button @click="connect" :disabled="loading" class="btn-connect qr-btn">
-              {{ loading ? 'Starting Session...' : 'Link via QR Code' }}
-            </button>
-          </div>
-        </div>
-      </div>
+      <!-- 1. Numbers linked by QR (its own page: /connect): every number of the company, or the employee's own -->
+      <QrNumbers v-if="showQr" />
 
       <!-- Tenants without the Meta plan get a pointer to the upgrade page from here -->
       <div v-if="showQr && !isMetaEnabled" class="qr-meta-hint">
@@ -268,8 +200,7 @@ import { metaHint, metaErrorText } from '../utils/metaErrors'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import axios from 'axios'
-import { connectSocket } from '../services/realtime'
-import QrcodeVue from 'qrcode.vue'
+import QrNumbers from '../components/QrNumbers.vue'
 
 const { locale } = useI18n()
 const isAr = computed(() => locale.value === 'ar')
@@ -292,46 +223,9 @@ const loadFbConfig = async () => {
   } catch { /* keep the fallback */ }
 }
 
-// ─── QR Session State ────────────────────────────────────────
+// ─── QR numbers: components/QrNumbers.vue ─────────────────────
 const tenant = JSON.parse(localStorage.getItem('tenant') || '{}')
 const isMetaEnabled = ref(tenantHasMeta(tenant))
-const status = ref(tenant.sessionStatus || 'DISCONNECTED')
-const phone = ref(tenant.whatsappPhone || '')
-const qrCode = ref('')
-const loading = ref(false)
-let socket = null
-let qrPollInterval = null
-
-const groups = ref([])
-const searchGroupQuery = ref('')
-const filteredGroups = computed(() => {
-  if (!searchGroupQuery.value) return groups.value
-  const query = searchGroupQuery.value.toLowerCase()
-  return groups.value.filter(g => 
-    (g.name && g.name.toLowerCase().includes(query)) || 
-    (g.id && g.id.toLowerCase().includes(query))
-  )
-})
-const loadingGroups = ref(false)
-const groupsFetched = ref(false)
-
-const fetchGroups = async () => {
-  loadingGroups.value = true
-  groupsFetched.value = false
-  const token = localStorage.getItem('token')
-  try {
-    const res = await axios.get('/api/whatsapp/groups', {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-    groups.value = res.data.data || []
-    groupsFetched.value = true
-  } catch (err) {
-    console.error('Failed to fetch groups', err)
-    alert('Failed to fetch WhatsApp groups. Make sure you are connected.')
-  } finally {
-    loadingGroups.value = false
-  }
-}
 
 const goToUpgrade = () => { window.location.href = '/' }
 
@@ -714,57 +608,6 @@ const deleteMetaChannel = async (id) => {
   }
 }
 
-// ─── Socket + QR ──────────────────────────────────────────────
-const initSocket = () => {
-  if (socket) return
-  const tenantStr = localStorage.getItem('tenant')
-  const tenant = tenantStr ? JSON.parse(tenantStr) : null
-  if (!tenant || !tenant.id) return
-
-  socket = connectSocket()
-
-  socket.on('qr', (data) => {
-    qrCode.value = data.qr
-  })
-
-  socket.on('status', (data) => {
-    status.value = data.status
-    if (data.phone) phone.value = data.phone
-    
-    if (data.status === 'CONNECTED') {
-      qrCode.value = ''
-      stopQrPolling()
-      fetchGroups()
-    }
-    if (data.status === 'DISCONNECTED') {
-      stopQrPolling()
-    }
-  })
-}
-
-const startQrPolling = () => {
-  if (qrPollInterval) clearInterval(qrPollInterval)
-  qrPollInterval = setInterval(async () => {
-    if (status.value !== 'CONNECTING') return stopQrPolling()
-    try {
-      const token = localStorage.getItem('token')
-      const res = await axios.get('/api/whatsapp/qr', { headers: { Authorization: `Bearer ${token}` } })
-      if (res.data && res.data.data) {
-        qrCode.value = res.data.data
-      }
-    } catch (e) {
-      // Ignore poll errors
-    }
-  }, 2000)
-}
-
-const stopQrPolling = () => {
-  if (qrPollInterval) {
-    clearInterval(qrPollInterval)
-    qrPollInterval = null
-  }
-}
-
 onMounted(async () => {
   if (showMeta.value) {
     // Official Meta page: only here do we load Facebook's SDK
@@ -772,48 +615,12 @@ onMounted(async () => {
     loadFbSdk()
     window.addEventListener('message', handleFbMessage)
     fetchMetaChannels()
-    return
   }
-
-  const token = localStorage.getItem('token')
-  try {
-    const res = await axios.get('/api/whatsapp/status', { headers: { Authorization: `Bearer ${token}` } })
-    status.value = res.data.data.sessionStatus
-    phone.value = res.data.data.whatsappPhone
-    if (status.value === 'CONNECTING') {
-      initSocket()
-      startQrPolling()
-    }
-  } catch (err) { console.error('Failed to get status') }
 })
 
 onUnmounted(() => {
-  if (socket) socket.disconnect()
-  stopQrPolling()
   window.removeEventListener('message', handleFbMessage)
 })
-
-const connect = async () => {
-  loading.value = true
-  const token = localStorage.getItem('token')
-  try {
-    await axios.post('/api/whatsapp/connect', {}, { headers: { Authorization: `Bearer ${token}` } })
-    status.value = 'CONNECTING'
-    qrCode.value = ''
-    initSocket()
-    startQrPolling()
-  } catch (err) { console.error('Failed to connect', err) } finally { loading.value = false }
-}
-
-const disconnect = async () => {
-  const token = localStorage.getItem('token')
-  try {
-    await axios.post('/api/whatsapp/disconnect', {}, { headers: { Authorization: `Bearer ${token}` } })
-    status.value = 'DISCONNECTED'
-    phone.value = ''
-    if (socket) socket.disconnect()
-  } catch (err) { console.error('Failed to disconnect', err) }
-}
 </script>
 
 <style scoped>

@@ -4,10 +4,10 @@ const logger = require('../../utils/logger');
 class OTPController {
   async sendOTP(req, res, next) {
     try {
-      const { phone } = req.body;
+      const { phone, channelId, channel_id } = req.body;
       const tenantId = req.tenantId; // From API Key Middleware
 
-      const result = await otpService.sendOTP(tenantId, phone);
+      const result = await otpService.sendOTP(tenantId, phone, channelId || channel_id || null);
       res.status(200).json(result);
     } catch (error) {
       logger.error('Send OTP error:', error);

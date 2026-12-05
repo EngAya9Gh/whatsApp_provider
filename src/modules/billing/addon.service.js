@@ -1,5 +1,6 @@
-// Plan limits for team members and official numbers, and add-ons on top of them.
-// Limits come from the plan (plan_settings.max_users / max_numbers; null = no limit, the default), plus the
+// Plan limits for team members, official numbers and numbers linked by QR, and add-ons on top of them.
+// Limits come from the plan (plan_settings.max_users / max_numbers / max_qr_numbers; null = no limit, the
+// default for the first two; one QR number unless the admin changes it), plus the
 // account's ACTIVE add-ons. Add-on prices (SAR per month, before VAT) are set by the admin in Settings; no price
 // = not for sale. Buying creates an invoice for the rest of this month + VAT; the add-on turns on when the
 // invoice is marked paid, and stays until an admin cancels it.
@@ -7,8 +8,11 @@ const prisma = require('../../config/prisma');
 
 const KINDS = {
   USERS: { priceKey: 'addonUserPrice', planKey: 'maxUsers', ar: 'موظف إضافي', en: 'Extra team member' },
-  NUMBERS: { priceKey: 'addonNumberPrice', planKey: 'maxNumbers', ar: 'رقم واتساب إضافي', en: 'Extra WhatsApp number' }
+  NUMBERS: { priceKey: 'addonNumberPrice', planKey: 'maxNumbers', ar: 'رقم واتساب إضافي', en: 'Extra WhatsApp number' },
+  // A number linked by QR counts against the company's limit whoever linked it (the owner or an employee)
+  QR_NUMBERS: { priceKey: 'addonQrNumberPrice', planKey: 'maxQrNumbers', ar: 'رقم باركود إضافي', en: 'Extra QR number' }
 };
+const WHAT = { USERS: 'team members', NUMBERS: 'WhatsApp numbers', QR_NUMBERS: 'numbers linked by QR' };
 const round2 = (n) => Math.round(n * 100) / 100;
 const bad = (message, status = 400, code) => ({ status, message, ...(code && { code }) });
 
@@ -21,9 +25,11 @@ function priceOf(data, kind) {
   return n > 0 ? round2(n) : null;
 }
 
-const usedOf = (tenantId, kind) => (kind === 'USERS'
-  ? prisma.subUser.count({ where: { tenantId, isActive: true } })
-  : prisma.whatsAppChannel.count({ where: { tenantId, providerType: 'META_CLOUD' } }));
+const usedOf = (tenantId, kind) => {
+  if (kind === 'USERS') return prisma.subUser.count({ where: { tenantId, isActive: true } });
+  if (kind === 'QR_NUMBERS') return require('../whatsapp/qr.numbers').countUsed(tenantId);
+  return prisma.whatsAppChannel.count({ where: { tenantId, providerType: 'META_CLOUD' } });
+};
 
 /** { USERS: { included, extra, limit, used, price }, NUMBERS: {…} }; limit null = no limit */
 async function limits(tenantId) {
@@ -48,7 +54,7 @@ async function limits(tenantId) {
 async function assertCanAdd(tenantId, kind) {
   const l = (await limits(tenantId))[kind];
   if (l.limit !== null && l.used >= l.limit) {
-    const what = kind === 'USERS' ? 'team members' : 'WhatsApp numbers';
+    const what = WHAT[kind];
     throw bad(`Your plan includes ${l.limit} ${what}. Buy an add-on from Billing or upgrade the plan.`, 402, 'LIMIT_REACHED');
   }
   return l;

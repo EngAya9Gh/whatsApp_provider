@@ -37,7 +37,8 @@ class TemplateService {
     });
   }
 
-  async sendTemplateMessage(tenantId, phone, templateId, variables) {
+  /** channelId: the number to send from (null = the account's default QR number) */
+  async sendTemplateMessage(tenantId, phone, templateId, variables, channelId = null) {
     const template = await prisma.messageTemplate.findUnique({
       where: { id: templateId, tenantId }
     });
@@ -60,9 +61,9 @@ class TemplateService {
     if (template.mediaPath) {
       let type = 'image';
       if (template.mediaMime && template.mediaMime.includes('pdf')) type = 'pdf';
-      return await messageService.sendMediaMessage(tenantId, phone, type, template.mediaPath, finalMessage, template.mediaMime, 'template-media');
+      return await messageService.sendMediaMessage(tenantId, phone, type, template.mediaPath, finalMessage, template.mediaMime, 'template-media', channelId);
     } else {
-      return await messageService.sendCustomMessage(tenantId, phone, finalMessage);
+      return await messageService.sendCustomMessage(tenantId, phone, finalMessage, channelId);
     }
   }
 }

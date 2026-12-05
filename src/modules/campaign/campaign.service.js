@@ -267,8 +267,29 @@ class CampaignService {
     return records;
   }
 
+  /**
+   * The number a QR campaign goes from: the one chosen (one of the company's QR numbers, or a Meta number as
+   * before) or the default QR number, kept on the campaign for its number's reports and access.
+   */
+  async qrChannelFor(tenantId, channelId) {
+    if (!channelId) return (await require('../whatsapp/qr.numbers').defaultNumber(tenantId))?.id || null;
+    const channel = await prisma.whatsAppChannel.findFirst({ where: { id: String(channelId), tenantId }, select: { id: true, providerType: true, status: true } });
+    if (!channel || channel.status === 'REMOVED' || !['BAILEYS', 'META_CLOUD'].includes(channel.providerType)) {
+      throw bad(400, 'Choose one of your WhatsApp numbers', 'INVALID_CHANNEL');
+    }
+    return channel.id;
+  }
+
   async createCampaign({ tenantId, name, message, templateId, templateLanguage, file, image, buttons, interactiveType, startDate, endDate, campaignType, channelId, metaCategory, contactGroupId, headerMedia, countryCode, mapping, fallbacks }) {
     const isMeta = campaignType === 'META';
+    if (!isMeta) {
+      try {
+        channelId = await this.qrChannelFor(tenantId, channelId);
+      } catch (err) {
+        if (file?.path) fs.unlink(file.path, () => {});
+        throw err;
+      }
+    }
     // Image / video / PDF of a media-header template, sent to every recipient (checked before anything is charged)
     const media = isMeta ? normalizeHeaderMedia(headerMedia) : null;
     let records = [];

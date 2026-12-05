@@ -12,7 +12,7 @@ const PHONE = {
 };
 const CHANNEL_ID = {
   type: 'string',
-  description: 'Which of your numbers sends it (id from GET /api/v1/channels). Omit it to send from your QR-connected number. Meta Cloud numbers need it.',
+  description: 'Which of your numbers sends it (id from GET /api/v1/channels, or GET /api/whatsapp/numbers for QR numbers). Omit it to send from your default QR number (the oldest connected one). Meta Cloud numbers need it.',
   example: '2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e'
 };
 const OBJECT_ID = { type: 'string', example: '66a1f2c3d4e5f67890123456' };
@@ -122,9 +122,12 @@ your server, never in a browser or mobile app. A dashboard login token (JWT) is 
 endpoints, with that person's permissions.
 
 ## Numbers (channels)
-An account can have several numbers: QR-connected numbers (the WhatsApp app scanned a code) and Meta Cloud
-API numbers. \`GET /api/v1/channels\` lists them. Sending endpoints take an optional \`channelId\`; without it,
-the message goes out from the QR-connected number. Meta Cloud numbers must be named with \`channelId\`.
+An account can have several numbers: numbers linked by QR (the WhatsApp app scanned a code), as many as the
+plan allows, and Meta Cloud API numbers. \`GET /api/v1/channels?include=qr\` lists them all;
+\`GET /api/whatsapp/numbers\` lists the QR numbers with who works on each one. Sending endpoints take an
+optional \`channelId\`; without it, the message goes out from the default QR number (the oldest connected one).
+Meta Cloud numbers must be named with \`channelId\`. A team member limited to some numbers who leaves it out
+sends from their own QR number.
 
 ## Responses and errors
 Success answers are JSON with \`"success": true\`. Failures carry an HTTP status and one of two bodies:
@@ -382,13 +385,14 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       '/api/v1/templates/send': {
         post: {
           tags: ['Templates'], summary: 'Send a saved template',
-          description: 'Sends one of your saved templates (GET /api/v1/templates), filling its `{{variables}}`. A template with media is sent as image or PDF with the text as caption. Goes out from your QR-connected number.',
+          description: 'Sends one of your saved templates (GET /api/v1/templates), filling its `{{variables}}`. A template with media is sent as image or PDF with the text as caption. Goes out from the QR number named with `channelId`, or your default QR number.',
           requestBody: jsonBody({
             type: 'object', required: ['phone', 'templateId'],
             properties: {
               phone: { ...PHONE, pattern: '^[0-9]{10,15}$' },
               templateId: UUID,
-              variables: { type: 'object', additionalProperties: { type: 'string' }, description: 'Values for {{name}} placeholders', example: { name: 'Sara', order: '1234' } }
+              variables: { type: 'object', additionalProperties: { type: 'string' }, description: 'Values for {{name}} placeholders', example: { name: 'Sara', order: '1234' } },
+              channelId: CHANNEL_ID
             }
           }),
           responses: { ...SEND_ERRORS, 200: okResponse('Message sent successfully'), 404: errorRef('NotFound') }
@@ -413,8 +417,8 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       '/api/v1/otp/send': {
         post: {
           tags: ['OTP'], summary: 'Send a one-time code',
-          description: 'Generates a 6-digit code, sends it over WhatsApp from your QR-connected number and keeps it for **5 minutes**. At most 3 codes per 15 minutes to one phone. The code itself is not returned: verify it with /api/v1/otp/verify.',
-          requestBody: jsonBody({ type: 'object', required: ['phone'], properties: { phone: { type: 'string', pattern: '^\\+?[1-9]\\d{1,14}$', description: 'E.164, with or without +', example: '966500000000' } } }),
+          description: 'Generates a 6-digit code, sends it over WhatsApp from the QR number named with `channelId` (or your default QR number) and keeps it for **5 minutes**. At most 3 codes per 15 minutes to one phone. The code itself is not returned: verify it with /api/v1/otp/verify.',
+          requestBody: jsonBody({ type: 'object', required: ['phone'], properties: { phone: { type: 'string', pattern: '^\\+?[1-9]\\d{1,14}$', description: 'E.164, with or without +', example: '966500000000' }, channelId: { type: 'string', description: 'The QR number to send from (GET /api/whatsapp/numbers). Omit it for your default QR number.', example: '5b7c2e1a-3d4f-4a6b-8c9d-0e1f2a3b4c5d' } } }),
           responses: { ...SEND_ERRORS, 200: okResponse('OTP sent successfully') }
         }
       },
@@ -535,8 +539,44 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
 
       // ── Channels ─────────────────────────────────────────────────────────────────────────────────
       '/api/v1/channels': {
-        get: operation('Channels', 'List your numbers and channels', 'Every Live Chat channel of the account: QR-connected numbers (BAILEYS), Meta Cloud numbers (META_CLOUD), website widgets (WEBCHAT), Instagram, Messenger and TikTok accounts. Use the `id` as `channelId` elsewhere.',
-          { 200: jsonResponse('Channels', dataOf({ type: 'array', items: ref('Channel') })) })
+        get: operation('Channels', 'List your numbers and channels', 'Every Live Chat channel of the account: Meta Cloud numbers (META_CLOUD), website widgets (WEBCHAT), Instagram, Messenger and TikTok accounts; with `include=qr`, the numbers linked by QR (BAILEYS) too. Use the `id` as `channelId` elsewhere.',
+          { 200: jsonResponse('Channels', dataOf({ type: 'array', items: ref('Channel') })) },
+          { parameters: [{ name: 'include', in: 'query', schema: { type: 'string', enum: ['qr'] }, description: '`qr` adds the numbers linked by QR' }] })
+      },
+      '/api/whatsapp/numbers': {
+        get: operation('Channels', 'List your QR numbers', 'The numbers linked by QR that you may see, with their state, who linked each one and who works on it (team members whose number it is, teams). `limits` is the plan\'s QR number limit (null for team members who do not manage numbers): every number not removed counts, whoever linked it.',
+          { 200: jsonResponse('QR numbers', dataOf(ref('QrNumberList'))) }),
+        post: operation('Channels', 'Link a new QR number', 'Adds a number and starts its QR (read it from GET /api/whatsapp/numbers/{channelId}/qr and scan it in WhatsApp > Linked devices). 402 `LIMIT_REACHED` when the plan\'s QR numbers are used up: buy a QR number add-on in Billing. A team member allowed to link their own number gets it as their number; they link one only once (409 `OWN_NUMBER_EXISTS`: scan it again with /connect).',
+          { 201: jsonResponse('Linking started', dataOf({ type: 'object', properties: { channelId: UUID, status: { type: 'string', const: 'CONNECTING' }, number: ref('QrNumber') } })), 402: jsonResponse('Plan limit reached', ref('Error'), { error: { code: 'LIMIT_REACHED', message: 'Your plan includes 1 numbers linked by QR. Buy an add-on from Billing or upgrade the plan.' } }) },
+          { requestBody: jsonBody({ type: 'object', properties: { name: { type: 'string', maxLength: 60, description: 'A label, e.g. Sales' }, members: { type: 'array', items: UUID, description: 'Team members who work on this number (their number becomes it)' } } }, { name: 'Sales', members: ['7c9e6679-7425-40de-944b-e07fc1f90ae7'] }) })
+      },
+      '/api/whatsapp/numbers/{channelId}': {
+        put: operation('Channels', 'Rename a QR number or choose who works on it', '`members` replaces the team members on the number: each one\'s number becomes this one, and those left out lose it.',
+          { 200: jsonResponse('Updated', dataOf(ref('QrNumber'))), 404: errorRef('NotFound') },
+          { parameters: [{ name: 'channelId', in: 'path', required: true, schema: UUID, description: 'The QR number (`id` from GET /api/whatsapp/numbers)' }], requestBody: jsonBody({ type: 'object', properties: { name: { type: 'string', maxLength: 60 }, members: { type: 'array', items: UUID } } }, { name: 'Riyadh branch', members: [] }) }),
+        delete: operation('Channels', 'Remove a QR number', 'Logs its phone out and takes it off the account: nobody works on it any more and it stops counting against the plan. Its messages and campaigns stay in the reports.',
+          { 200: jsonResponse('Removed', dataOf({ type: 'object', properties: { channelId: UUID, status: { type: 'string', const: 'REMOVED' } } })), 404: errorRef('NotFound') },
+          { parameters: [{ name: 'channelId', in: 'path', required: true, schema: UUID, description: 'The QR number (`id` from GET /api/whatsapp/numbers)' }] })
+      },
+      '/api/whatsapp/numbers/{channelId}/connect': {
+        post: operation('Channels', 'Scan a QR number again', 'A new QR for the number; a phone linked on it is logged out first.',
+          { 200: jsonResponse('Linking started', dataOf({ type: 'object', properties: { channelId: UUID, status: { type: 'string', const: 'CONNECTING' } } })), 404: errorRef('NotFound') },
+          { parameters: [{ name: 'channelId', in: 'path', required: true, schema: UUID, description: 'The QR number (`id` from GET /api/whatsapp/numbers)' }] })
+      },
+      '/api/whatsapp/numbers/{channelId}/disconnect': {
+        post: operation('Channels', 'Unlink a QR number\'s phone', 'Logs the phone out. The number stays on the account, ready to be scanned again.',
+          { 200: jsonResponse('Unlinked', dataOf({ type: 'object', properties: { channelId: UUID, status: { type: 'string', const: 'DISCONNECTED' } } })), 404: errorRef('NotFound') },
+          { parameters: [{ name: 'channelId', in: 'path', required: true, schema: UUID, description: 'The QR number (`id` from GET /api/whatsapp/numbers)' }] })
+      },
+      '/api/whatsapp/numbers/{channelId}/qr': {
+        get: operation('Channels', 'Read a QR number\'s code', 'The QR to scan now (null when the number is connected or no linking was started) and the number\'s state. A new code comes every ~40 seconds: read it again until `status` is CONNECTED. `error` ALREADY_LINKED: the phone scanned is already linked on another of your numbers.',
+          { 200: jsonResponse('QR', dataOf({ type: 'object', properties: { qr: { type: ['string', 'null'] }, status: { type: 'string', enum: ['CONNECTING', 'CONNECTED', 'DISCONNECTED'] }, phoneNumber: { type: ['string', 'null'] }, error: { type: ['string', 'null'] } } })), 404: errorRef('NotFound') },
+          { parameters: [{ name: 'channelId', in: 'path', required: true, schema: UUID, description: 'The QR number (`id` from GET /api/whatsapp/numbers)' }] })
+      },
+      '/api/whatsapp/numbers/{channelId}/groups': {
+        get: operation('Channels', 'List a QR number\'s WhatsApp groups', 'The groups the number\'s phone is in. Send to a group with its `id` as `phone`.',
+          { 200: jsonResponse('Groups', dataOf({ type: 'array', items: { type: 'object', properties: { id: { type: 'string', example: '120363025246125486@g.us' }, name: { type: 'string' }, participantsCount: { type: 'integer' } } } })), 404: errorRef('NotFound') },
+          { parameters: [{ name: 'channelId', in: 'path', required: true, schema: UUID, description: 'The QR number (`id` from GET /api/whatsapp/numbers)' }] })
       },
       '/api/v1/meta/channels': {
         get: operation('Channels', 'List Meta Cloud numbers', 'Only the Meta Cloud API numbers, with their Meta ids (phone_number_id, WABA id).',
@@ -740,6 +780,29 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
             status: { type: 'string', example: 'CONNECTED' },
             isCoexistence: { type: 'boolean', description: 'A Meta number that also keeps working in the WhatsApp Business app' },
             createdAt: DATE
+          }
+        },
+        QrNumber: {
+          type: 'object',
+          description: 'A number linked by QR',
+          properties: {
+            id: UUID,
+            name: { type: 'string', example: 'Sales' },
+            phoneNumber: { type: ['string', 'null'], example: '966500000000' },
+            status: { type: 'string', enum: ['CONNECTING', 'CONNECTED', 'DISCONNECTED'] },
+            error: { type: ['string', 'null'], description: 'ALREADY_LINKED: the phone scanned is already linked on another of your numbers' },
+            linkedBy: { type: ['object', 'null'], description: 'The team member who linked it (null = the owner)', properties: { id: UUID, name: { type: ['string', 'null'] } } },
+            members: { type: 'array', description: 'Team members whose number it is', items: { type: 'object', properties: { id: UUID, name: { type: 'string' }, isActive: { type: 'boolean' } } } },
+            teams: { type: 'array', description: 'Teams that own it', items: { type: 'object', properties: { id: OBJECT_ID, name: { type: 'string' } } } },
+            createdAt: DATE
+          }
+        },
+        QrNumberList: {
+          type: 'object',
+          properties: {
+            numbers: { type: 'array', items: ref('QrNumber') },
+            limits: { type: ['object', 'null'], properties: { included: { type: ['integer', 'null'] }, extra: { type: 'integer' }, limit: { type: ['integer', 'null'], description: 'null = no limit' }, used: { type: 'integer' }, price: { type: ['number', 'null'], description: 'Monthly price of one more QR number (SAR, before VAT); null = not for sale' } } },
+            me: { type: 'object', properties: { canManage: { type: 'boolean' }, canLinkOwn: { type: 'boolean' }, ownNumberId: { type: ['string', 'null'] }, hasOtherNumber: { type: 'boolean' } } }
           }
         },
         MetaChannel: {

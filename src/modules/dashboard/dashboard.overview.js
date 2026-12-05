@@ -51,24 +51,28 @@ function periodOf(days) {
   return { days: n, start, end, prevStart: new Date(start.getTime() - n * DAY_MS) };
 }
 
-/** Every channel the person may use, with whether it works now; the QR number comes from the account itself */
+/** Every channel the person may use, with whether it works now (QR numbers only with a QR feature) */
 function channelList(rows, tenant, { hasQr, allChannels }) {
-  const list = rows
-    .filter(r => r.providerType !== 'BAILEYS')
-    .map((r) => {
-      const type = CHANNEL_TYPES[r.providerType] || 'whatsapp';
-      const connected = r.status === 'CONNECTED' && !(type === 'webchat' && r.settings?.enabled === false);
-      return { id: r.id, type, name: r.name || r.displayPhoneNumber || r.phoneNumber || null, connected, path: CONNECT_PAGES[type] };
-    });
-  // The QR number is the account's (no channel id): shown to whoever may use every number, or to a member of its channel
-  if (hasQr && (allChannels || rows.some(r => r.providerType === 'BAILEYS'))) {
-    list.unshift({
-      id: null,
+  const qrRows = hasQr ? rows.filter(r => r.providerType === 'BAILEYS' && r.status !== 'REMOVED') : [];
+  const list = [
+    ...qrRows.map(r => ({
+      id: r.id,
       type: 'whatsapp_qr',
-      name: tenant?.whatsappPhone ? `+${tenant.whatsappPhone}` : null,
-      connected: tenant?.sessionStatus === 'CONNECTED',
+      name: r.name || (r.phoneNumber ? `+${r.phoneNumber}` : null),
+      connected: r.status === 'CONNECTED',
       path: CONNECT_PAGES.whatsapp_qr
-    });
+    })),
+    ...rows
+      .filter(r => r.providerType !== 'BAILEYS')
+      .map((r) => {
+        const type = CHANNEL_TYPES[r.providerType] || 'whatsapp';
+        const connected = r.status === 'CONNECTED' && !(type === 'webchat' && r.settings?.enabled === false);
+        return { id: r.id, type, name: r.name || r.displayPhoneNumber || r.phoneNumber || null, connected, path: CONNECT_PAGES[type] };
+      })
+  ];
+  // No QR number yet: whoever may use every number is shown where to link one
+  if (hasQr && allChannels && !qrRows.length) {
+    list.unshift({ id: null, type: 'whatsapp_qr', name: null, connected: false, path: CONNECT_PAGES.whatsapp_qr });
   }
   return list;
 }
@@ -207,7 +211,7 @@ async function overview(tenantId, { days, member = {} } = {}) {
   const can = (permission) => isOwner || !!perms[permission];
 
   const [tenant, features, timezone, rows] = await Promise.all([
-    prisma.tenant.findUnique({ where: { id: tenantId }, select: { walletBalance: true, currency: true, sessionStatus: true, whatsappPhone: true } }),
+    prisma.tenant.findUnique({ where: { id: tenantId }, select: { walletBalance: true, currency: true } }),
     entitlementService.getTenantFeatures(tenantId).catch(() => []),
     shiftService.getTimezone(tenantId),
     prisma.whatsAppChannel.findMany({

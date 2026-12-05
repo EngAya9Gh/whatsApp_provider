@@ -333,7 +333,8 @@
                 :title="channelOwner(ch.id) ? (isAr ? `يتبع فريق ${channelOwner(ch.id).name}` : `Belongs to ${channelOwner(ch.id).name}`) : ''"
               >
                 <input type="checkbox" :value="ch.id" v-model="teamForm.channelIds" :disabled="!!channelOwner(ch.id)" class="accent-[#FF6600]" />
-                <span class="flex-1 truncate" :dir="ch.displayPhoneNumber || ch.phoneNumber ? 'ltr' : null">{{ ch.displayPhoneNumber || ch.phoneNumber || `${({ WEBCHAT: '🌐', INSTAGRAM: '📸', MESSENGER: '💬' })[ch.providerType] || '🌐'} ${ch.name || (isAr ? 'ويدجت الموقع' : 'Website widget')}` }}</span>
+                <span v-if="ch.providerType === 'BAILEYS'" class="flex-1 truncate">🔳 {{ [ch.name, ch.phoneNumber ? `+${ch.phoneNumber}` : ''].filter(Boolean).join(' · ') || (isAr ? 'رقم باركود' : 'QR number') }} <span class="text-[10px] text-slate-400">QR</span></span>
+                <span v-else class="flex-1 truncate" :dir="ch.displayPhoneNumber || ch.phoneNumber ? 'ltr' : null">{{ ch.displayPhoneNumber || ch.phoneNumber || `${({ WEBCHAT: '🌐', INSTAGRAM: '📸', MESSENGER: '💬' })[ch.providerType] || '🌐'} ${ch.name || (isAr ? 'ويدجت الموقع' : 'Website widget')}` }}</span>
                 <span v-if="channelOwner(ch.id)" class="text-[10px] text-slate-400">{{ channelOwner(ch.id).name }}</span>
               </label>
             </div>
@@ -556,6 +557,7 @@ const roleLabel = (role) => ({ ADMIN: isAr.value ? 'مسؤول' : 'Admin', MANAG
 
 const channelLabel = (id) => {
   const ch = channels.value.find(c => c.id === id)
+  if (ch?.providerType === 'BAILEYS') return ch.name || (ch.phoneNumber ? `+${ch.phoneNumber}` : 'QR')
   return ch ? (ch.displayPhoneNumber || ch.phoneNumber || ch.name) : id.slice(0, 8)
 }
 
@@ -574,7 +576,7 @@ const fetchAll = async () => {
 
 const fetchChannels = async () => {
   try {
-    const res = await axios.get('/api/v1/channels')
+    const res = await axios.get('/api/v1/channels', { params: { include: 'qr' } }) // QR numbers can belong to a team too
     channels.value = res.data.data || []
   } catch (err) {
     console.error('Error fetching channels:', err)

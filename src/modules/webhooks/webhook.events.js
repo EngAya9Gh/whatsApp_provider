@@ -189,11 +189,11 @@ const tsOf = (ts) => {
 };
 
 /**
- * A customer message to a WhatsApp QR number (whatsapp/session.manager.js). QR numbers have no Live Chat:
- * no conversation id, the reply goes through POST /api/v1/message/send. Groups, status updates and
- * channels are left out, and a message seen twice is sent once.
+ * A customer message to a WhatsApp QR number (whatsapp/session.manager.js): channelId is the number it came to.
+ * QR numbers have no Live Chat: no conversation id, the reply goes through POST /api/v1/message/send (with the
+ * same channel id). Groups, status updates and channels are left out, and a message seen twice is sent once.
  */
-async function qrMessageReceived(tenantId, msg) {
+async function qrMessageReceived(tenantId, msg, channelId = null) {
   const jid = msg?.key?.remoteJid || '';
   if (!msg?.message || msg.key.fromMe || /@(g\.us|broadcast|newsletter)$/.test(jid)) return null;
   const described = describeBaileysMessage(msg.message);
@@ -205,14 +205,18 @@ async function qrMessageReceived(tenantId, msg) {
   try {
     const { redisClient } = require('../../config/redis');
     if (msg.key.id && redisClient.status === 'ready') {
-      const fresh = await redisClient.set(`webhooks:qr-seen:${tenantId}:${msg.key.id}`, '1', 'EX', 24 * 3600, 'NX');
+      const fresh = await redisClient.set(`webhooks:qr-seen:${tenantId}:${channelId || ''}:${msg.key.id}`, '1', 'EX', 24 * 3600, 'NX');
       if (!fresh) return null;
     }
   } catch { /* better twice than never */ }
 
   return publish(tenantId, 'message.received', async () => {
     const prisma = require('../../config/prisma');
-    const channel = await prisma.whatsAppChannel.findFirst({ where: { tenantId, providerType: 'BAILEYS' }, select: CHANNEL_FIELDS, orderBy: { createdAt: 'asc' } }).catch(() => null);
+    const channel = await prisma.whatsAppChannel.findFirst({
+      where: { tenantId, providerType: 'BAILEYS', ...(channelId && { id: String(channelId) }) },
+      select: CHANNEL_FIELDS,
+      orderBy: { createdAt: 'asc' }
+    }).catch(() => null);
     const { type, text = null, mime_type = null, interactive_id = null, location = null, file_name } = described;
     return {
       thread_id: null,

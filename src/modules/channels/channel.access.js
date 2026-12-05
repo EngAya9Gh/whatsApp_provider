@@ -45,4 +45,26 @@ async function channelGuard(req, res, next) {
   }
 }
 
-module.exports = { allowedChannelIds, canUseChannel, channelGuard, requestedChannelId };
+/**
+ * Sending without a number goes from the account's default QR number. An employee limited to some numbers
+ * sends from one of their own QR numbers instead (403 when they have none), so leaving the number out never
+ * sends from someone else's number. Put it after channelGuard (and after multer on multipart routes).
+ */
+async function ownQrNumber(req, res, next) {
+  try {
+    if (requestedChannelId(req)) return next();
+    const ids = await allowedChannelIds(req);
+    if (!ids) return next();
+    const own = await require('../whatsapp/qr.numbers').defaultNumber(req.tenant.id, ids);
+    if (!own) {
+      return res.status(403).json({ error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Choose the number to send from (channelId): you have no QR number of your own' } });
+    }
+    req.body = req.body || {};
+    req.body.channelId = own.id;
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+module.exports = { allowedChannelIds, canUseChannel, channelGuard, ownQrNumber, requestedChannelId };

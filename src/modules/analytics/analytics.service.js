@@ -546,13 +546,22 @@ class AnalyticsService {
   // ═══════════════════════════════════════════════════════════
   // Regular (QR / Baileys) analytics: API sends and campaigns
   // ═══════════════════════════════════════════════════════════
-  async getQrAnalytics(tenantId, { days } = {}) {
+  /**
+   * channelId: one QR number (null = every number the person may see); allowedIds: the numbers an employee
+   * limited to some numbers may see (null = every number). Messages and campaigns from before numbers were kept
+   * apart have no number: they count for the oldest number (qr.numbers analyticsScope).
+   */
+  async getQrAnalytics(tenantId, { days, channelId = null, allowedIds = null } = {}) {
     const range = buildRange(days);
     const { start, end, prevStart } = range;
     const timezone = await shiftService.getTimezone(tenantId);
+    const qrNumbers = require('../whatsapp/qr.numbers');
+    const { ids, includeUnnumbered } = await qrNumbers.analyticsScope(tenantId, { channelId, allowedIds });
+    const numbered = (extra = []) => [{ channelId: { in: ids } }, ...extra];
+    const unnumbered = includeUnnumbered ? [{ channelId: null }] : [];
 
-    // QR sends are logged without a channel, or on a BAILEYS channel
-    const qrScope = { tenantId, OR: [{ channelId: null }, { channel: { providerType: 'BAILEYS' } }] };
+    // QR sends are logged on their QR number (or, from before, without a number)
+    const qrScope = { tenantId, OR: numbered(unnumbered) };
     const logs = await prisma.messageLog.findMany({
       where: { ...qrScope, createdAt: { gte: prevStart, lt: end } },
       select: { status: true, messageType: true, createdAt: true, errorMessage: true, phone: true },
@@ -583,7 +592,7 @@ class AnalyticsService {
     }
 
     // ─── QR campaigns ───
-    const campaignWhere = { tenantId, campaignType: 'BAILEYS', createdAt: { gte: start, lt: end } };
+    const campaignWhere = { tenantId, campaignType: 'BAILEYS', createdAt: { gte: start, lt: end }, OR: numbered(unnumbered) };
     const campaigns = await prisma.campaign.findMany({
       where: campaignWhere,
       select: { id: true, name: true, status: true, createdAt: true, _count: { select: { interactions: true } } },
@@ -609,16 +618,30 @@ class AnalyticsService {
       };
     });
 
-    const [tenant, baileysChannels, usage] = await Promise.all([
-      prisma.tenant.findUnique({ where: { id: tenantId }, select: { sessionStatus: true, whatsappPhone: true } }),
-      prisma.whatsAppChannel.findMany({ where: { tenantId, providerType: 'BAILEYS' }, select: { id: true, name: true, phoneNumber: true, status: true } }),
+    // The numbers this view can pick from (removed ones too: their history stays), and the one it shows
+    const [baileysChannels, usage] = await Promise.all([
+      prisma.whatsAppChannel.findMany({
+        where: { tenantId, providerType: 'BAILEYS', ...(allowedIds && { id: { in: allowedIds } }) },
+        select: { id: true, name: true, phoneNumber: true, status: true },
+        orderBy: { createdAt: 'asc' }
+      }),
       billingService.getUsage(tenantId)
     ]);
+    const shown = baileysChannels.filter(c => ids.includes(c.id) && c.status !== qrNumbers.REMOVED);
+    const one = channelId ? baileysChannels.find(c => c.id === String(channelId)) : null;
 
     return {
       range: { days: range.days, start, end, timezone },
       truncated: logs.length >= MAX_ROWS,
-      connection: { status: tenant?.sessionStatus || 'DISCONNECTED', phone: tenant?.whatsappPhone || null, channels: baileysChannels },
+      channelId: channelId ? String(channelId) : null,
+      connection: {
+        status: one ? one.status : (shown.some(c => c.status === 'CONNECTED') ? 'CONNECTED' : 'DISCONNECTED'),
+        phone: one ? one.phoneNumber || null : (shown.find(c => c.status === 'CONNECTED')?.phoneNumber || null),
+        connected: shown.filter(c => c.status === 'CONNECTED').length,
+        total: shown.length,
+        channels: baileysChannels
+      },
+      // The plan's monthly message limit is the company's, whatever the number
       usage: { messagesSent: usage.messagesSent, messagesFailed: usage.messagesFailed, monthlyLimit: usage.monthlyLimit, unlimited: usage.unlimited, remaining: usage.remaining },
       messages: {
         total: cur.length,

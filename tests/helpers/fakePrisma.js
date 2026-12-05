@@ -1,12 +1,12 @@
 /**
  * In-memory stand-in for the Prisma client, enough for the ticket / chat / flow code paths:
  * findMany/findFirst/findUnique/count/create/update/updateMany/deleteMany/groupBy with simple where
- * filters (equals, in, gte, lt, not, contains, OR, AND) and the include fields those services use.
+ * filters (equals, in, notIn, gte, lt, not, contains, OR, AND) and the include fields those services use.
  * `db` is the data: { tableName: [rows] }.
  */
 function createFakePrisma(db) {
   let seq = 0;
-  const OPS = ['in', 'gte', 'lt', 'not', 'contains'];
+  const OPS = ['in', 'notIn', 'gte', 'lt', 'not', 'contains'];
 
   const matches = (row, where = {}) => Object.entries(where).every(([key, cond]) => {
     if (key === 'OR') return cond.some(c => matches(row, c));
@@ -17,6 +17,7 @@ function createFakePrisma(db) {
     if (Object.keys(cond).some(op => OPS.includes(op))) {
       return Object.entries(cond).every(([op, x]) => ({
         in: () => x.includes(row[key]),
+        notIn: () => !x.includes(row[key]),
         gte: () => row[key] >= x,
         lt: () => row[key] < x,
         not: () => (x === null ? row[key] !== null && row[key] !== undefined : row[key] !== x),
@@ -54,7 +55,7 @@ function createFakePrisma(db) {
       return row ? pick(row, select, include) : null;
     },
     findUnique: async ({ where, select, include }) => {
-      const row = db[name].find(r => r.id === where.id);
+      const row = db[name].find(r => matches(r, where));
       return row ? pick(row, select, include) : null;
     },
     count: async ({ where } = {}) => db[name].filter(r => matches(r, where)).length,
@@ -87,10 +88,14 @@ function createFakePrisma(db) {
       db[name] = db[name].filter(r => !matches(r, where));
       return { count: before - db[name].length };
     },
-    groupBy: async ({ by, where }) => {
+    groupBy: async ({ by, where, _sum }) => {
       const groups = {};
-      for (const r of db[name].filter(row => matches(row, where))) groups[r[by[0]]] = (groups[r[by[0]]] || 0) + 1;
-      return Object.entries(groups).map(([key, n]) => ({ [by[0]]: key, _count: { _all: n } }));
+      for (const r of db[name].filter(row => matches(row, where))) (groups[r[by[0]]] = groups[r[by[0]]] || []).push(r);
+      return Object.entries(groups).map(([key, rows]) => ({
+        [by[0]]: key,
+        _count: { _all: rows.length },
+        ...(_sum && { _sum: Object.fromEntries(Object.keys(_sum).map(f => [f, rows.reduce((t, r) => t + (r[f] || 0), 0)])) })
+      }));
     }
   });
 

@@ -46,6 +46,10 @@
               <label>WhatsApp numbers included (فارغ = بلا حد)</label>
               <input type="number" v-model="plan.maxNumbers" min="0" placeholder="No limit" />
             </div>
+            <div class="form-group">
+              <label>QR numbers included (أرقام الباركود، فارغ = بلا حد)</label>
+              <input type="number" v-model="plan.maxQrNumbers" min="0" placeholder="No limit" />
+            </div>
           </div>
 
           <div class="form-row">
@@ -153,6 +157,7 @@ const updatePlan = async (plan) => {
       limit: plan.limit,
       maxUsers: plan.maxUsers === '' || plan.maxUsers === undefined ? null : plan.maxUsers,
       maxNumbers: plan.maxNumbers === '' || plan.maxNumbers === undefined ? null : plan.maxNumbers,
+      maxQrNumbers: plan.maxQrNumbers === '' || plan.maxQrNumbers === undefined ? null : plan.maxQrNumbers,
       features: plan.featuresEnText, // fallback
       featuresAr: plan.featuresArText,
       featuresEn: plan.featuresEnText,

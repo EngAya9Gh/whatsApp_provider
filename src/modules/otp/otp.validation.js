@@ -3,7 +3,10 @@ const Joi = require('joi');
 const sendOtpSchema = Joi.object({
   phone: Joi.string().required().pattern(/^\+?[1-9]\d{1,14}$/).messages({
     'string.pattern.base': 'Phone number must be in E.164 international format'
-  })
+  }),
+  // The QR number the code goes from (GET /api/whatsapp/numbers); without it, the account's default number
+  channelId: Joi.string().max(64),
+  channel_id: Joi.string().max(64)
 });
 
 const verifyOtpSchema = Joi.object({

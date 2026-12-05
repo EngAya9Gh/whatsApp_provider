@@ -5,7 +5,7 @@ const campaignController = require('./campaign.controller');
 const { authMiddleware, requirePermission, requireAnyPermission } = require('../../middleware/auth.middleware');
 const requireFeature = require('../../middleware/requireFeature');
 const prisma = require('../../config/prisma');
-const { allowedChannelIds, channelGuard } = require('../channels/channel.access');
+const { allowedChannelIds, channelGuard, ownQrNumber } = require('../channels/channel.access');
 
 const router = express.Router();
 
@@ -65,7 +65,10 @@ const canView = requirePermission('can_view_campaigns');
 const canList = requireAnyPermission('can_view_campaigns', 'can_view_chatbot');
 const canCreate = requirePermission('can_create_campaigns');
 
-router.post('/', canCreate, upload.fields([{ name: 'file', maxCount: 1 }, { name: 'image', maxCount: 1 }]), channelGuard, campaignController.createCampaign);
+// A QR campaign without a number goes from the default number, or the employee's own (ownQrNumber)
+const qrCampaignNumber = (req, res, next) => (req.body?.campaignType === 'META' ? next() : ownQrNumber(req, res, next));
+
+router.post('/', canCreate, upload.fields([{ name: 'file', maxCount: 1 }, { name: 'image', maxCount: 1 }]), channelGuard, qrCampaignNumber, campaignController.createCampaign);
 router.post('/audience-preview', canCreate, upload.single('file'), channelGuard, campaignController.previewAudience);
 router.get('/sample-file', canCreate, campaignController.sampleFile);
 router.put('/:id', canCreate, upload.fields([{ name: 'image', maxCount: 1 }]), channelGuard, campaignController.updateCampaign);

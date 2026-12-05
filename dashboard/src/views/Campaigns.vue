@@ -239,9 +239,12 @@
               </div>
 
               <div class="form-group">
-                <label class="form-label">Sending Channel</label>
+                <label class="form-label">Sending Number</label>
                 <select v-model="formData.channelId" class="form-input">
-                  <option value="">Default Web QR Connection</option>
+                  <option value="">Default QR number</option>
+                  <option v-for="n in qrNumbers" :key="n.id" :value="n.id">
+                    {{ [n.name, n.phoneNumber ? plusPhone(n.phoneNumber) : ''].filter(Boolean).join(' · ') || 'QR number' }} (QR){{ n.status === 'CONNECTED' ? '' : ' — not connected' }}
+                  </option>
                   <option v-for="ch in channels" :key="ch.id" :value="ch.id">
                     {{ plusPhone(ch.phoneNumber) }} (Meta Cloud API)
                   </option>
@@ -469,7 +472,17 @@ const fetchTemplates = async () => {
   } catch (err) {}
 }
 
+// The QR numbers this person may send from (an employee: their own), then the Meta numbers
+const qrNumbers = ref([])
+const fetchQrNumbers = async () => {
+  try {
+    const res = await axios.get('/api/whatsapp/numbers', { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })
+    qrNumbers.value = res.data.data.numbers || []
+  } catch (err) { qrNumbers.value = [] }
+}
+
 const fetchChannels = async () => {
+  fetchQrNumbers()
   if (!tenantHasMeta()) { channels.value = []; return }
   try {
     const res = await axios.get('/api/v1/meta/channels', { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } })

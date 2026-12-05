@@ -37,9 +37,9 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
           <span class="nav-label">{{ locale === 'ar' ? 'ربط Meta الرسمي' : 'Meta Connection' }}</span>
         </router-link>
-        <router-link v-if="hasAnyQr && (!isSubUser || subUserPerms?.can_manage_settings)" to="/connect" class="nav-item" active-class="active">
+        <router-link v-if="hasAnyQr && (!isSubUser || subUserPerms?.can_manage_settings || subUserPerms?.can_link_own_number)" to="/connect" class="nav-item" active-class="active">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-          <span class="nav-label">{{ locale === 'ar' ? 'الربط بالباركود' : 'QR Connection' }}</span>
+          <span class="nav-label">{{ (!isSubUser || subUserPerms?.can_manage_settings) ? (locale === 'ar' ? 'الربط بالباركود' : 'QR Connection') : (locale === 'ar' ? 'رقمي' : 'My number') }}</span>
         </router-link>
         <router-link v-if="$hasFeature('LIVE_CHAT') && (!isSubUser || subUserPerms?.can_manage_settings)" to="/webchat" class="nav-item" active-class="active">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>

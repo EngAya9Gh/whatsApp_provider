@@ -46,14 +46,15 @@
           </div>
 
           <div class="form-group">
-            <label>Sending Channel</label>
+            <label>{{ isAr ? 'الرقم المرسِل' : 'Send from' }}</label>
             <select v-model="channelId" class="form-input">
-              <option value="">Default Web QR Connection</option>
+              <option v-if="!channels.length" value="">{{ isAr ? 'الرقم الافتراضي' : 'Default number' }}</option>
               <option v-for="ch in channels" :key="ch.id" :value="ch.id">
-                {{ plusPhone(ch.phoneNumber) }} (Meta Cloud)
+                {{ [ch.name, ch.phoneNumber ? plusPhone(ch.phoneNumber) : ''].filter(Boolean).join(' · ') || (isAr ? 'رقم باركود' : 'QR number') }}
+                — {{ ch.status === 'CONNECTED' ? (isAr ? 'متصل' : 'connected') : (isAr ? 'غير متصل' : 'not connected') }}
               </option>
             </select>
-            <small class="hint">Recommended: Select a Meta channel for Buttons and Lists.</small>
+            <small class="hint">{{ isAr ? 'أرقام الباركود التي يمكنك الإرسال منها.' : 'The QR numbers you may send from.' }}</small>
           </div>
 
           <!-- Text Input -->
@@ -231,7 +232,11 @@
 <script setup>
 import { plusPhone } from '../utils/phone'
 import { ref, onMounted, computed, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import axios from 'axios'
+
+const { locale } = useI18n()
+const isAr = computed(() => locale.value === 'ar')
 
 const phone = ref('')
 const channelId = ref('')
@@ -317,12 +322,13 @@ const fetchTemplates = async () => {
 
 const fetchChannels = async () => {
   try {
-    const res = await axios.get('/api/v1/channels', {
+    // The QR numbers this person may send from (an employee: their own); a connected one first
+    const res = await axios.get('/api/whatsapp/numbers', {
       headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     })
-    channels.value = res.data.data.filter(c => c.providerType !== 'META_CLOUD')
-    // SET DEFAULT CHANNEL
-    if (channels.value.length > 0) { channelId.value = channels.value[0].id }
+    channels.value = res.data.data.numbers || []
+    const first = channels.value.find(c => c.status === 'CONNECTED') || channels.value[0]
+    if (first) channelId.value = first.id
   } catch (err) {
     console.error('Failed to load channels', err)
   }

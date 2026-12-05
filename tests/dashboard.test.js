@@ -145,10 +145,10 @@ test('payments: what was paid in the gateway\'s mode and currency, the open link
   assert.deepStrictEqual([w.balance, w.currency, w.spent, w.spentChange], [120.5, 'SAR', 35, 250]);
 });
 
-test('channels: each one with whether it works now and where to reconnect it; the QR number comes from the account', { skip }, async () => {
+test('channels: each one with whether it works now and where to reconnect it; each QR number is one of them', { skip }, async () => {
   const { channels, pages } = await overview(T, { member: owner });
   assert.deepStrictEqual(channels.map(ch => [ch.type, ch.name, ch.connected, ch.path]), [
-    ['whatsapp_qr', null, false, '/connect'],
+    ['whatsapp_qr', null, true, '/connect'], // its own state, not the account's summary
     ['whatsapp', 'Sales', true, '/connect-meta'],
     ['instagram', 'shop.sa', true, '/connect-social'],
     ['tiktok', 'shop_tt', false, '/connect-social'],
@@ -169,6 +169,19 @@ test('a team member sees only what their permissions and numbers allow', { skip 
   assert.deepStrictEqual(ig.channels.map(ch => ch.type), ['instagram'], 'no QR number: it is not one of theirs');
   assert.deepStrictEqual([ig.conversations.new, ig.conversations.customerMessages, ig.conversations.awaitingReply], [1, 1, 1]);
   assert.strictEqual(ig.conversations.daily.reduce((s, d) => s + d.outbound, 0), 0, 'API sends on other numbers are not theirs');
+});
+
+test('no QR number yet: whoever may use every number is shown where to link one', { skip }, async () => {
+  const saved = db.whatsAppChannel;
+  db.whatsAppChannel = saved.filter(c => c.providerType !== 'BAILEYS');
+  try {
+    const { channels } = await overview(T, { member: owner });
+    assert.deepStrictEqual(channels.map(ch => [ch.id, ch.type, ch.connected]).slice(0, 2), [[null, 'whatsapp_qr', false], ['ch1', 'whatsapp', true]]);
+    const limited = await overview(T, { member: { isOwner: false, perms: {}, channelIds: ['ch1'] } });
+    assert.deepStrictEqual(limited.channels.map(ch => ch.type), ['whatsapp'], 'not for someone limited to other numbers');
+  } finally {
+    db.whatsAppChannel = saved;
+  }
 });
 
 test('an unknown period falls back to 7 days', { skip }, async () => {

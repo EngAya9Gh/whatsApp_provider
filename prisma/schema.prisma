@@ -331,6 +331,7 @@ model PlanSetting {
   buttonTextEn String?  @map("button_text_en")
   maxUsers     Int?     @map("max_users") // team members included in the plan; null = no limit
   maxNumbers   Int?     @map("max_numbers") // official (Meta) numbers included in the plan; null = no limit
+  maxQrNumbers Int?     @default(1) @map("max_qr_numbers") // numbers linked by QR included in the plan; null = no limit
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
@@ -736,7 +737,7 @@ model Task {
 model AddonPurchase {
   id         String    @id @default(uuid())
   tenantId   String    @map("tenant_id")
-  kind       String    @db.VarChar(10) // USERS | NUMBERS
+  kind       String    @db.VarChar(10) // USERS | NUMBERS | QR_NUMBERS
   quantity   Int
   unitPrice  Float     @map("unit_price") // SAR per month before VAT, at the time of the request
   invoiceId  String?   @unique @map("invoice_id")

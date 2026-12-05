@@ -171,9 +171,9 @@
                 <select v-model="form.channelId" class="input-std">
                   <option value="">{{ isAr ? 'بدون تخصيص' : 'No assignment' }}</option>
                   <option v-for="ch in channels" :key="ch.id" :value="ch.id">
-                    {{ ({ WEBCHAT: '🌐', INSTAGRAM: '📸', MESSENGER: '💬', META_CLOUD: '☁️' })[ch.providerType] || '📱' }}
-                    {{ ch.displayPhoneNumber || ch.phoneNumber || ch.name || ch.id.slice(0,8) }}
-                    — {{ ch.status }}
+                    {{ ({ WEBCHAT: '🌐', INSTAGRAM: '📸', MESSENGER: '💬', META_CLOUD: '☁️', BAILEYS: '🔳' })[ch.providerType] || '📱' }}
+                    {{ ch.providerType === 'BAILEYS' ? [ch.name, ch.phoneNumber ? `+${ch.phoneNumber}` : ''].filter(Boolean).join(' · ') || (isAr ? 'رقم باركود' : 'QR number') : (ch.displayPhoneNumber || ch.phoneNumber || ch.name || ch.id.slice(0,8)) }}
+                    {{ ch.providerType === 'BAILEYS' ? '(QR)' : '' }} — {{ ch.status }}
                   </option>
                 </select>
                 <div class="field-hint">{{ isAr ? 'يعمل الموظف على هذا الرقم وأرقام فرقه فقط (المسؤول Admin: كل الأرقام). بدون رقم ولا فريق: كل الأرقام.' : 'The employee works only on this number and their teams\' numbers (Admin: every number). No number and no team: every number.' }}</div>
@@ -324,6 +324,7 @@ const DEFAULT_PERMS = {
   can_view_api_keys:       false,
   can_view_billing:        false,
   can_manage_sub_users:    false,
+  can_link_own_number:     false,
 }
 
 const ROLE_PERMS = {
@@ -332,21 +333,21 @@ const ROLE_PERMS = {
     can_view_templates: true, can_create_templates: true, can_view_chatbot: true,
     can_manage_chatbot: true, can_view_logs: true, can_view_live_chat: true,
     can_view_analytics: true, can_manage_settings: false, can_view_api_keys: false,
-    can_view_billing: false, can_manage_sub_users: false,
+    can_view_billing: false, can_manage_sub_users: false, can_link_own_number: false,
   },
   MANAGER: {
     can_send_message: true, can_view_campaigns: true, can_create_campaigns: true,
     can_view_templates: true, can_create_templates: true, can_view_chatbot: true,
     can_manage_chatbot: false, can_view_logs: true, can_view_live_chat: true,
     can_view_analytics: true, can_manage_settings: false, can_view_api_keys: false,
-    can_view_billing: false, can_manage_sub_users: false,
+    can_view_billing: false, can_manage_sub_users: false, can_link_own_number: false,
   },
   AGENT: {
     can_send_message: true, can_view_campaigns: false, can_create_campaigns: false,
     can_view_templates: true, can_create_templates: false, can_view_chatbot: false,
     can_manage_chatbot: false, can_view_logs: false, can_view_live_chat: true,
     can_view_analytics: false, can_manage_settings: false, can_view_api_keys: false,
-    can_view_billing: false, can_manage_sub_users: false,
+    can_view_billing: false, can_manage_sub_users: false, can_link_own_number: false,
   }
 }
 
@@ -378,7 +379,8 @@ async function fetchUsers() {
 
 async function fetchChannels() {
   try {
-    const res = await axios.get('/api/v1/channels', { headers: authHeader() })
+    // QR numbers too: they are given out here like any number
+    const res = await axios.get('/api/v1/channels', { params: { include: 'qr' }, headers: authHeader() })
     channels.value = res.data.channels || res.data.data || res.data || []
   } catch { channels.value = [] }
 }
@@ -530,6 +532,7 @@ function permLabel(key) {
     can_view_api_keys: isAr.value ? 'مفاتيح API' : 'API Keys',
     can_view_billing: isAr.value ? 'الفواتير والدفع' : 'Billing',
     can_manage_sub_users: isAr.value ? 'إدارة المستخدمين' : 'Manage Sub-Users',
+    can_link_own_number: isAr.value ? 'ربط رقمه بنفسه' : 'Link own number',
   }
   return labels[key] || key
 }
@@ -550,6 +553,7 @@ function permDesc(key) {
     can_view_api_keys: isAr.value ? 'عرض وإنشاء مفاتيح API' : 'View & create API keys',
     can_view_billing: isAr.value ? 'عرض الفواتير وسجل الدفع' : 'View invoices & payment history',
     can_manage_sub_users: isAr.value ? 'إضافة وتعديل المستخدمين الفرعيين' : 'Add & manage sub-users',
+    can_link_own_number: isAr.value ? 'يربط رقم واتساب بالباركود من لوحته فيصبح رقمه (يُحتسب من حد الباقة)' : 'Links a WhatsApp number by QR from their panel; it becomes their number (counts against the plan)',
   }
   return desc[key] || ''
 }

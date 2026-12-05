@@ -65,8 +65,8 @@ exports.deleteTemplate = async (req, res, next) => {
 exports.sendTemplateMessage = async (req, res, next) => {
   try {
     const tenantId = req.tenant.id;
-    const { phone, templateId, variables } = req.body;
-    const result = await templateService.sendTemplateMessage(tenantId, phone, templateId, variables);
+    const { phone, templateId, variables, channelId, channel_id } = req.body;
+    const result = await templateService.sendTemplateMessage(tenantId, phone, templateId, variables, channelId || channel_id || null);
     res.status(200).json(result);
   } catch (error) {
     next(error);

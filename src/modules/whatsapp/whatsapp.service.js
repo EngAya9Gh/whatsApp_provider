@@ -1,4 +1,8 @@
+// The QR numbers' WhatsApp work: linking (connect / disconnect / QR), groups and sending. Every call names the
+// company and, after its own arguments, the number (channel id): one of the company's QR numbers
+// (qr.numbers.js). A send without a number goes from the company's default number.
 const sessionManager = require('./session.manager');
+const qrNumbers = require('./qr.numbers');
 const logger = require('../../utils/logger');
 const { generateWAMessageFromContent, proto, prepareWAMessageMedia } = require('@whiskeysockets/baileys');
 
@@ -17,26 +21,53 @@ function formatPhoneOrGroup(phone) {
 }
 
 class WhatsAppService {
-  async connect(tenantId) {
-    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
-    if (!tenant) throw { status: 404, message: 'Tenant not found' };
+  /** The number's socket: the named number of this company, or its default number */
+  async _sock(tenantId, channelId = null) {
+    let id = channelId ? String(channelId) : null;
+    if (id) {
+      const owner = sessionManager.tenantOf(id) || (await qrNumbers.get(tenantId, id).catch(() => null))?.tenantId;
+      if (owner !== tenantId) throw { status: 404, message: 'QR number not found' };
+    } else {
+      id = (await qrNumbers.defaultNumber(tenantId))?.id || null;
+    }
+    const sock = id ? sessionManager.getSession(id) : null;
+    if (!sock) throw { status: 400, message: 'WhatsApp session is not connected' };
+    return sock;
+  }
 
-    await sessionManager.deleteSession(tenantId);
+  /**
+   * Starts linking the number: a new session, whose QR goes to the QR page (and to `by`, the employee linking
+   * it from their panel). A phone already linked on it is logged out first.
+   */
+  async connect(tenantId, channelId, { by = null } = {}) {
+    const number = await qrNumbers.get(tenantId, channelId);
+    await sessionManager.deleteSession(number.id);
+    await qrNumbers.patchSettings(number.id, { linkingBy: by || null, error: null });
+    await prisma.whatsAppChannel.update({ where: { id: number.id }, data: { status: 'CONNECTING' } });
+    await qrNumbers.summarize(tenantId);
     await new Promise(r => setTimeout(r, 1000));
-    await sessionManager.createSession(tenantId);
-    return { status: 'CONNECTING' };
+    await sessionManager.createSession(number.id);
+    return { channelId: number.id, status: 'CONNECTING' };
   }
 
-  async disconnect(tenantId) {
-    await sessionManager.deleteSession(tenantId);
-    return { status: 'DISCONNECTED' };
+  /** Logs the number's phone out; the number stays on the account */
+  async disconnect(tenantId, channelId) {
+    const number = await qrNumbers.get(tenantId, channelId);
+    await sessionManager.deleteSession(number.id);
+    return { channelId: number.id, status: 'DISCONNECTED' };
   }
 
-  async getQr(tenantId) {
-    return sessionManager.getQr(tenantId);
+  async getQr(tenantId, channelId) {
+    const number = await qrNumbers.get(tenantId, channelId);
+    return sessionManager.getQr(number.id) || null;
   }
 
-  async getStatus(tenantId) {
+  /** The account's summary (every number: qr.numbers summarize), or one number's state */
+  async getStatus(tenantId, channelId = null) {
+    if (channelId) {
+      const number = await qrNumbers.get(tenantId, channelId);
+      return { channelId: number.id, sessionStatus: number.status, whatsappPhone: number.phoneNumber || null };
+    }
     const tenant = await prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { sessionStatus: true, whatsappPhone: true }
@@ -44,12 +75,9 @@ class WhatsAppService {
     return tenant;
   }
 
-  async getGroups(tenantId) {
-    const sock = sessionManager.getSession(tenantId);
-    if (!sock) {
-      throw { status: 400, message: 'WhatsApp session is not connected' };
-    }
-    
+  async getGroups(tenantId, channelId = null) {
+    const sock = await this._sock(tenantId, channelId);
+
     try {
       const groups = await sock.groupFetchAllParticipating();
       return Object.values(groups).map(g => ({
@@ -64,11 +92,8 @@ class WhatsAppService {
     }
   }
 
-  async sendTextMessage(tenantId, phone, text) {
-    const sock = sessionManager.getSession(tenantId);
-    if (!sock) {
-      throw { status: 400, message: 'WhatsApp session is not connected' };
-    }
+  async sendTextMessage(tenantId, phone, text, channelId = null) {
+    const sock = await this._sock(tenantId, channelId);
 
     const formattedPhone = formatPhoneOrGroup(phone);
 
@@ -93,11 +118,8 @@ class WhatsAppService {
     }
   }
 
-  async sendMediaMessage(tenantId, phone, type, url, caption, mimetype, fileName) {
-    const sock = sessionManager.getSession(tenantId);
-    if (!sock) {
-      throw { status: 400, message: 'WhatsApp session is not connected' };
-    }
+  async sendMediaMessage(tenantId, phone, type, url, caption, mimetype, fileName, channelId = null) {
+    const sock = await this._sock(tenantId, channelId);
 
     const formattedPhone = formatPhoneOrGroup(phone);
 
@@ -136,9 +158,8 @@ class WhatsAppService {
       throw { status: 500, message: `Failed to send media via WhatsApp: ${error.message || error}` };
     }
   }
-  async sendButtons(tenantId, phone, text, buttons, imageBuffer) {
-    const sock = sessionManager.getSession(tenantId);
-    if (!sock) throw { status: 400, message: 'WhatsApp session is not connected' };
+  async sendButtons(tenantId, phone, text, buttons, imageBuffer, channelId = null) {
+    const sock = await this._sock(tenantId, channelId);
 
     const formattedPhone = formatPhoneOrGroup(phone);
 
@@ -187,9 +208,8 @@ class WhatsAppService {
     }
   }
 
-  async sendList(tenantId, phone, title, body, buttonText, sections) {
-    const sock = sessionManager.getSession(tenantId);
-    if (!sock) throw { status: 400, message: 'WhatsApp session is not connected' };
+  async sendList(tenantId, phone, title, body, buttonText, sections, channelId = null) {
+    const sock = await this._sock(tenantId, channelId);
 
     const formattedPhone = formatPhoneOrGroup(phone);
 
@@ -242,9 +262,8 @@ class WhatsAppService {
     }
   }
 
-  async sendLocation(tenantId, phone, latitude, longitude, name, address) {
-    const sock = sessionManager.getSession(tenantId);
-    if (!sock) throw { status: 400, message: 'WhatsApp session is not connected' };
+  async sendLocation(tenantId, phone, latitude, longitude, name, address, channelId = null) {
+    const sock = await this._sock(tenantId, channelId);
 
     const formattedPhone = formatPhoneOrGroup(phone);
 

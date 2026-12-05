@@ -20,6 +20,8 @@ const DEFAULT_PERMISSIONS = {
     can_view_billing:        false,
     can_manage_sub_users:    false,
     can_manage_contacts:     true,
+    // Link a number by QR from their own panel: it becomes their assigned number (whatsapp/qr.numbers)
+    can_link_own_number:     false,
     // Conversation visibility: ALL | TEAM | ASSIGNED
     chat_scope:              'ALL',
   },
@@ -39,6 +41,7 @@ const DEFAULT_PERMISSIONS = {
     can_view_billing:        false,
     can_manage_sub_users:    false,
     can_manage_contacts:     true,
+    can_link_own_number:     false,
     chat_scope:              'ALL',
   },
   AGENT: {
@@ -57,6 +60,7 @@ const DEFAULT_PERMISSIONS = {
     can_view_billing:        false,
     can_manage_sub_users:    false,
     can_manage_contacts:     false,
+    can_link_own_number:     false,
     chat_scope:              'ALL',
   },
 };

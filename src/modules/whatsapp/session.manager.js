@@ -7,7 +7,10 @@ const logger = require('../../utils/logger');
 const socketService = require('../../services/socket.service');
 
 const prisma = require('../../config/prisma');
-const SESSIONS_DIR = path.join(__dirname, '../../../sessions');
+const qrNumbers = require('./qr.numbers');
+// One folder per QR number: sessions/<channel id> (accounts from before several numbers had sessions/<tenant id>,
+// moved by migrateLegacySessions)
+const SESSIONS_DIR = process.env.WA_SESSIONS_DIR || path.join(__dirname, '../../../sessions');
 
 // Ensure sessions directory exists
 if (!fs.existsSync(SESSIONS_DIR)) {
@@ -47,29 +50,89 @@ async function currentWaVersion({ refresh = false } = {}) {
   return waVersion.value || undefined; // undefined: Baileys' own
 }
 
+// Every QR number of every company is one Baileys socket here, keyed by its channel id (qr.numbers.js).
 class SessionManager {
   constructor() {
-    this.sessions = new Map(); // tenantId -> sock
-    this.qrs = new Map(); // tenantId -> latest qr
-    this.reconnectAttempts = new Map(); // tenantId -> attempt count
+    this.sessions = new Map(); // channelId -> sock
+    this.qrs = new Map(); // channelId -> latest qr
+    this.reconnectAttempts = new Map(); // channelId -> attempt count
+    this.tenants = new Map(); // channelId -> tenantId of a session held here
     // Dashboard events (the QR, connection status, button replies) go through socket.service: this
     // process's Socket.io server, or Redis when the sessions run in their own process (PROCESS_ROLE=sessions)
     this.io = { to: (room) => ({ emit: (event, data) => socketService.emitToRoom(room, event, data) }) };
   }
 
-  async createSession(tenantId) {
-    if (this.sessions.has(tenantId)) {
-      return this.sessions.get(tenantId);
-    }
+  _channel(channelId) {
+    return prisma.whatsAppChannel.findUnique({
+      where: { id: String(channelId) },
+      select: { id: true, tenantId: true, providerType: true, status: true, phoneNumber: true, settings: true }
+    });
+  }
 
-    const sessionPath = path.join(SESSIONS_DIR, tenantId);
+  /**
+   * Tells the dashboards about a number. The state goes to the whole company, the QR (it links a phone to the
+   * account) only to the QR page (tenant_X:settings); both also go to the employee linking it from their panel.
+   */
+  _notify(tenantId, channelId, event, data, linkingBy = null) {
+    if (!this.io) return;
+    const payload = { channelId, ...data };
+    this.io.to(event === 'qr' ? `tenant_${tenantId}:settings` : `tenant_${tenantId}`).emit(event, payload);
+    if (linkingBy) this.io.to(socketService.memberRoom(tenantId, linkingBy)).emit(event, payload);
+  }
+
+  /** Saves a number's state, then the account's summary */
+  async _setStatus(tenantId, channelId, { status, phone, error } = {}) {
+    const row = await this._channel(channelId).catch(() => null);
+    if (row && row.status !== qrNumbers.REMOVED) {
+      await prisma.whatsAppChannel.update({
+        where: { id: row.id },
+        data: {
+          status,
+          ...(phone !== undefined && { phoneNumber: phone }),
+          ...(error !== undefined && { settings: { ...qrNumbers.settingsOf(row), error } })
+        }
+      }).catch(err => logger.error(`[WhatsApp QR] Could not save the state of number ${channelId}: ${err.message}`));
+    }
+    await qrNumbers.summarize(tenantId).catch(() => {});
+  }
+
+  _trash(sessionPath, label) {
+    if (!fs.existsSync(sessionPath)) return;
+    // Renamed first, deleted a moment later: a new link of the same number can start at once
+    const trashPath = `${sessionPath}_trash_${label}${Date.now()}`;
+    try {
+      fs.renameSync(sessionPath, trashPath);
+      setTimeout(() => {
+        if (fs.existsSync(trashPath)) {
+          try { fs.rmSync(trashPath, { recursive: true, force: true }); } catch (e) {}
+        }
+      }, 2000);
+    } catch (err) {
+      logger.error(`Failed to move session to trash: ${err.message}`);
+      try { fs.rmSync(sessionPath, { recursive: true, force: true }); } catch (e) {}
+    }
+  }
+
+  async createSession(channelId) {
+    channelId = String(channelId);
+    if (this.sessions.has(channelId)) {
+      return this.sessions.get(channelId);
+    }
+    const channel = await this._channel(channelId);
+    if (!channel || channel.providerType !== qrNumbers.PROVIDER || channel.status === qrNumbers.REMOVED) {
+      throw { status: 404, message: 'QR number not found' };
+    }
+    const tenantId = channel.tenantId;
+    const linkingBy = qrNumbers.settingsOf(channel).linkingBy || null;
+
+    const sessionPath = path.join(SESSIONS_DIR, channelId);
     let state, saveCreds;
     try {
       const auth = await useMultiFileAuthState(sessionPath);
       state = auth.state;
       saveCreds = auth.saveCreds;
     } catch (err) {
-      logger.warn(`Corrupt session for ${tenantId}, deleting...`);
+      logger.warn(`Corrupt session for number ${channelId}, deleting...`);
       fs.rmSync(sessionPath, { recursive: true, force: true });
       const auth = await useMultiFileAuthState(sessionPath);
       state = auth.state;
@@ -81,7 +144,7 @@ class SessionManager {
     const version = await currentWaVersion();
 
     // Another call may have created it while the version was being asked
-    if (this.sessions.has(tenantId)) return this.sessions.get(tenantId);
+    if (this.sessions.has(channelId)) return this.sessions.get(channelId);
 
     const sock = makeWASocket({
       ...(version && { version }),
@@ -93,9 +156,13 @@ class SessionManager {
       qrTimeout: 40000
     });
 
-    this.sessions.set(tenantId, sock);
+    this.sessions.set(channelId, sock);
+    this.tenants.set(channelId, tenantId);
 
     sock.ev.on('creds.update', saveCreds);
+
+    // A reply belongs to the campaigns this number sent (and those from before numbers were kept apart)
+    const campaignScope = { tenantId, OR: [{ channelId }, { channelId: null }] };
 
     // Listen for incoming messages (button replies, list replies, etc.)
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
@@ -115,17 +182,17 @@ class SessionManager {
         if (msg.key.fromMe) continue;
 
         // Signed webhooks: message.received (QR numbers have no Live Chat, so it leaves from here)
-        require('../webhooks/webhook.events').qrMessageReceived(tenantId, msg)
+        require('../webhooks/webhook.events').qrMessageReceived(tenantId, msg, channelId)
           .catch(e => logger.warn(`[Webhooks] QR message.received: ${e.message}`));
 
         // Button Reply
         const btnReply = msg.message?.buttonsResponseMessage;
         if (btnReply) {
-          logger.info(`[Button Reply] Tenant ${tenantId} | Phone: ${senderPhone} | Button: ${btnReply.selectedDisplayText}`);
+          logger.info(`[Button Reply] Tenant ${tenantId} | Number ${channelId} | Phone: ${senderPhone} | Button: ${btnReply.selectedDisplayText}`);
           try {
             // Find matching campaign target
             const target = await prisma.campaignTarget.findFirst({
-              where: { phone: senderPhone, campaign: { tenantId } },
+              where: { phone: senderPhone, campaign: campaignScope },
               include: { campaign: true },
               orderBy: { campaign: { createdAt: 'desc' } }
             });
@@ -144,6 +211,7 @@ class SessionManager {
               // Emit to dashboard via Socket.IO
               if (this.io) {
                 this.io.to(`tenant_${tenantId}`).emit('button_interaction', {
+                  channelId,
                   campaignId: target.campaignId,
                   phone: senderPhone,
                   buttonText: btnReply.selectedDisplayText,
@@ -160,10 +228,10 @@ class SessionManager {
         // List Reply
         const listReply = msg.message?.listResponseMessage;
         if (listReply) {
-          logger.info(`[List Reply] Tenant ${tenantId} | Phone: ${senderPhone} | Item: ${listReply.title}`);
+          logger.info(`[List Reply] Tenant ${tenantId} | Number ${channelId} | Phone: ${senderPhone} | Item: ${listReply.title}`);
           try {
             const target = await prisma.campaignTarget.findFirst({
-              where: { phone: senderPhone, campaign: { tenantId } },
+              where: { phone: senderPhone, campaign: campaignScope },
               include: { campaign: true },
               orderBy: { campaign: { createdAt: 'desc' } }
             });
@@ -181,6 +249,7 @@ class SessionManager {
               });
               if (this.io) {
                 this.io.to(`tenant_${tenantId}`).emit('button_interaction', {
+                  channelId,
                   campaignId: target.campaignId,
                   phone: senderPhone,
                   buttonText: listReply.title,
@@ -207,9 +276,9 @@ class SessionManager {
             try {
               // Find the most recent campaign target for this phone
               const target = await prisma.campaignTarget.findFirst({
-                where: { 
+                where: {
                   phone: senderPhone,
-                  campaign: { tenantId } 
+                  campaign: campaignScope
                 },
                 include: { campaign: true },
                 orderBy: { campaign: { createdAt: 'desc' } }
@@ -270,7 +339,7 @@ class SessionManager {
             const target = await prisma.campaignTarget.findFirst({
               where: {
                 phone: { contains: senderPhone },
-                campaign: { tenantId }
+                campaign: campaignScope
               },
               orderBy: { id: 'desc' }
             });
@@ -352,159 +421,188 @@ class SessionManager {
 
     sock.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect, qr } = update;
+      // Events of a socket this number no longer uses (unlinked, or replaced by a new link) change nothing
+      if (this.sessions.get(channelId) !== sock) return;
 
-      if (qr) { this.qrs.set(tenantId, qr); }
-      if (qr && this.io) {
-        // Emit QR code to the dashboard for this specific tenant
-        // The QR links a phone to this account: only people allowed to manage connections receive it
-        this.io.to(`tenant_${tenantId}:settings`).emit('qr', { qr });
+      if (qr) {
+        this.qrs.set(channelId, qr);
+        // The QR links a phone to this account: only the QR page (and the employee linking it) receive it
+        this._notify(tenantId, channelId, 'qr', { qr }, linkingBy);
       }
 
       if (connection === 'close') {
-        const isLoggedOut = (lastDisconnect.error instanceof Boom)
-          ? lastDisconnect.error.output?.statusCode === DisconnectReason.loggedOut
-          : false;
-
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const isLoggedOut = (lastDisconnect?.error instanceof Boom) ? statusCode === DisconnectReason.loggedOut : false;
         const shouldReconnect = !isLoggedOut;
 
-        logger.warn(`Tenant ${tenantId} connection closed. StatusCode: ${lastDisconnect?.error?.output?.statusCode} | Error: ${lastDisconnect?.error?.message} | Reconnecting: ${shouldReconnect}`);
+        logger.warn(`Number ${channelId} (tenant ${tenantId}) connection closed. StatusCode: ${statusCode} | Error: ${lastDisconnect?.error?.message} | Reconnecting: ${shouldReconnect}`);
         // Refused for an outdated version: ask for the current one before the next attempt
-        if (lastDisconnect?.error?.output?.statusCode === CONNECTION_FAILURE) await currentWaVersion({ refresh: true });
-        
+        if (statusCode === CONNECTION_FAILURE) await currentWaVersion({ refresh: true });
+        this.sessions.delete(channelId);
+
         if (shouldReconnect) {
-          const attempts = (this.reconnectAttempts.get(tenantId) || 0) + 1;
-          this.reconnectAttempts.set(tenantId, attempts);
+          const attempts = (this.reconnectAttempts.get(channelId) || 0) + 1;
+          this.reconnectAttempts.set(channelId, attempts);
 
           // Stop infinite loop: if no QR was ever generated after 3 attempts, give up
-          if (attempts >= 3 && !this.qrs.get(tenantId)) {
-            logger.error(`Tenant ${tenantId} failed to get QR after ${attempts} attempts. Marking DISCONNECTED.`);
-            this.sessions.delete(tenantId);
-            this.reconnectAttempts.delete(tenantId);
+          if (attempts >= 3 && !this.qrs.get(channelId)) {
+            logger.error(`Number ${channelId} failed to get QR after ${attempts} attempts. Marking DISCONNECTED.`);
+            this.reconnectAttempts.delete(channelId);
             // Delete empty session folder so next connect starts fresh
             if (fs.existsSync(sessionPath)) {
               try { fs.rmSync(sessionPath, { recursive: true, force: true }); } catch(e) {}
             }
-            await prisma.tenant.update({
-              where: { id: tenantId },
-              data: { sessionStatus: 'DISCONNECTED' }
-            }).catch(() => {});
-            if (this.io) {
-              this.io.to(`tenant_${tenantId}`).emit('status', { status: 'DISCONNECTED' });
-            }
+            await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED' });
+            this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED' }, linkingBy);
             return;
           }
 
-          this.sessions.delete(tenantId);
-          setTimeout(() => this.createSession(tenantId), 3000);
+          setTimeout(() => this.createSession(channelId).catch(err => logger.warn(`[WhatsApp QR] Number ${channelId} not reconnected: ${err.message}`)), 3000);
         } else {
-          // Logged out
-          logger.info(`Tenant ${tenantId} logged out.`);
-          this.sessions.delete(tenantId);
-          
-          if (fs.existsSync(sessionPath)) {
-            const trashPath = `${sessionPath}_trash_${Date.now()}`;
-            try {
-              fs.renameSync(sessionPath, trashPath);
-              setTimeout(() => {
-                if (fs.existsSync(trashPath)) {
-                  try { fs.rmSync(trashPath, { recursive: true, force: true }); } catch (e) {}
-                }
-              }, 2000);
-            } catch (err) {
-              logger.error(`Failed to move session to trash: ${err.message}`);
-            }
-          }
-          await prisma.tenant.update({
-            where: { id: tenantId },
-            data: { sessionStatus: 'DISCONNECTED', whatsappPhone: null }
-          });
-          if (this.io) {
-            this.io.to(`tenant_${tenantId}`).emit('status', { status: 'DISCONNECTED' });
-          }
+          // Logged out from the phone
+          logger.info(`Number ${channelId} (tenant ${tenantId}) logged out.`);
+          this._trash(sessionPath, '');
+          await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED' });
+          this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED' }, linkingBy);
         }
       } else if (connection === 'open') {
-        logger.info(`Tenant ${tenantId} connected successfully!`);
         // Reset reconnect counter on successful connection
-        this.reconnectAttempts.delete(tenantId);
-        this.qrs.delete(tenantId);
-        
+        this.reconnectAttempts.delete(channelId);
+        this.qrs.delete(channelId);
+
         // Extract phone number from the session
         const phone = sock.user.id.split(':')[0];
-        
-        await prisma.tenant.update({
-          where: { id: tenantId },
-          data: { sessionStatus: 'CONNECTED', whatsappPhone: phone }
-        });
 
-        if (this.io) {
-          this.io.to(`tenant_${tenantId}`).emit('status', { status: 'CONNECTED', phone });
+        // The phone already works on another of the company's numbers: two sessions of one phone would both
+        // answer every message, so this one is unlinked again
+        const twin = await prisma.whatsAppChannel.findFirst({
+          where: { tenantId, providerType: qrNumbers.PROVIDER, status: 'CONNECTED', phoneNumber: phone, id: { not: channelId } },
+          select: { id: true }
+        }).catch(() => null);
+        if (twin) {
+          logger.warn(`Number ${channelId}: phone ${phone} is already linked on number ${twin.id} of tenant ${tenantId}. Unlinking.`);
+          await this.deleteSession(channelId, { error: 'ALREADY_LINKED', phone });
+          return;
         }
+
+        logger.info(`Number ${channelId} (tenant ${tenantId}) connected successfully!`);
+        await this._setStatus(tenantId, channelId, { status: 'CONNECTED', phone, error: null });
+        this._notify(tenantId, channelId, 'status', { status: 'CONNECTED', phone }, linkingBy);
       }
     });
 
     return sock;
   }
 
-  getQr(tenantId) {
-    return this.qrs.get(tenantId);
+  getQr(channelId) {
+    return this.qrs.get(String(channelId));
   }
 
-  getSession(tenantId) {
-    return this.sessions.get(tenantId);
+  getSession(channelId) {
+    return this.sessions.get(String(channelId));
   }
 
-  async deleteSession(tenantId) {
-    this.qrs.delete(tenantId); // a QR of the old session can no longer be scanned
-    const sock = this.sessions.get(tenantId);
+  /** The company a session held here belongs to */
+  tenantOf(channelId) {
+    return this.tenants.get(String(channelId)) || null;
+  }
+
+  /**
+   * Logs the number's phone out and forgets its session. The number stays on the account, DISCONNECTED (error:
+   * why, when it was refused), unless it was removed.
+   */
+  async deleteSession(channelId, { error = null, phone } = {}) {
+    channelId = String(channelId);
+    this.qrs.delete(channelId); // a QR of the old session can no longer be scanned
+    this.reconnectAttempts.delete(channelId);
+    const sock = this.sessions.get(channelId);
     if (sock) {
-      this.sessions.delete(tenantId);
+      this.sessions.delete(channelId);
       try {
         await sock.logout();
       } catch (err) {
         // Ignore logout errors
       }
     }
-    
-    const sessionPath = path.join(SESSIONS_DIR, tenantId);
-    
+    this.tenants.delete(channelId);
+
     // To prevent race conditions if the user immediately reconnects,
     // we rename the folder to a trash folder and delete the trash folder later.
-    if (fs.existsSync(sessionPath)) {
-      const trashPath = `${sessionPath}_trash_manual_${Date.now()}`;
+    this._trash(path.join(SESSIONS_DIR, channelId), 'manual_');
+
+    const channel = await this._channel(channelId).catch(() => null);
+    if (!channel) return;
+    await this._setStatus(channel.tenantId, channelId, { status: 'DISCONNECTED', error, ...(phone && { phone }) });
+    this._notify(channel.tenantId, channelId, 'status', { status: 'DISCONNECTED', error, ...(phone && { phone }) }, qrNumbers.settingsOf(channel).linkingBy || null);
+  }
+
+  /**
+   * Accounts from before several numbers kept their one session in sessions/<tenant id>. Each becomes a QR number
+   * (the account's oldest QR row without a session of its own, or a new one) and its folder sessions/<channel id>,
+   * so the phone stays linked with no new scan. Safe to run again: a moved folder is not found twice.
+   */
+  async migrateLegacySessions() {
+    let dirs = [];
+    try {
+      dirs = fs.readdirSync(SESSIONS_DIR, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.includes('_trash_')).map(d => d.name);
+    } catch {
+      return 0;
+    }
+    let moved = 0;
+    for (const name of dirs) {
       try {
-        fs.renameSync(sessionPath, trashPath);
-        setTimeout(() => {
-          if (fs.existsSync(trashPath)) {
-            try { fs.rmSync(trashPath, { recursive: true, force: true }); } catch (e) {}
-          }
-        }, 2000);
+        if (await prisma.whatsAppChannel.findUnique({ where: { id: name }, select: { id: true } })) continue; // already a number's
+        const tenant = await prisma.tenant.findUnique({ where: { id: name }, select: { id: true, sessionStatus: true, whatsappPhone: true } });
+        if (!tenant) continue;
+        const rows = await prisma.whatsAppChannel.findMany({
+          where: { tenantId: tenant.id, providerType: qrNumbers.PROVIDER, status: { not: qrNumbers.REMOVED }, metaPhoneNumberId: null },
+          select: { id: true, phoneNumber: true },
+          orderBy: { createdAt: 'asc' }
+        });
+        const free = rows.find(r => !fs.existsSync(path.join(SESSIONS_DIR, r.id)));
+        const data = {
+          status: tenant.sessionStatus === 'CONNECTED' ? 'CONNECTED' : 'DISCONNECTED',
+          phoneNumber: tenant.whatsappPhone || free?.phoneNumber || null
+        };
+        const channel = free
+          ? await prisma.whatsAppChannel.update({ where: { id: free.id }, data, select: { id: true } })
+          : await prisma.whatsAppChannel.create({ data: { tenantId: tenant.id, providerType: qrNumbers.PROVIDER, name: '', settings: { linkedBy: null }, ...data }, select: { id: true } });
+        fs.renameSync(path.join(SESSIONS_DIR, name), path.join(SESSIONS_DIR, channel.id));
+        moved++;
+        logger.info(`[WhatsApp QR] Session of tenant ${tenant.id} is now number ${channel.id}`);
       } catch (err) {
-        // Fallback to direct deletion if rename fails
-        try { fs.rmSync(sessionPath, { recursive: true, force: true }); } catch (e) {}
+        logger.error(`[WhatsApp QR] Could not move the session folder ${name}: ${err.message}`);
       }
     }
-
-    await prisma.tenant.update({
-      where: { id: tenantId },
-      data: { sessionStatus: 'DISCONNECTED', whatsappPhone: null }
-    });
-    
-    if (this.io) {
-      this.io.to(`tenant_${tenantId}`).emit('status', { status: 'DISCONNECTED' });
-    }
+    return moved;
   }
 
   async restoreAllSessions() {
     try {
-      const activeTenants = await prisma.tenant.findMany({
-        where: { sessionStatus: 'CONNECTED', isActive: true },
-        select: { id: true }
-      });
+      await this.migrateLegacySessions();
+      // A scan that was waiting when the process stopped cannot finish: its QR is gone
+      await prisma.whatsAppChannel.updateMany({ where: { providerType: qrNumbers.PROVIDER, status: 'CONNECTING' }, data: { status: 'DISCONNECTED' } });
 
-      logger.info(`Restoring ${activeTenants.length} active WhatsApp sessions...`);
-      for (const tenant of activeTenants) {
-        await this.createSession(tenant.id);
+      const numbers = await prisma.whatsAppChannel.findMany({
+        where: { providerType: qrNumbers.PROVIDER, status: 'CONNECTED', tenant: { isActive: true } },
+        select: { id: true, tenantId: true }
+      });
+      logger.info(`Restoring ${numbers.length} active WhatsApp sessions...`);
+      const tenants = new Set();
+      for (const number of numbers) {
+        tenants.add(number.tenantId);
+        // Without its folder the phone is no longer linked: a QR nobody waits for would only loop
+        if (!fs.existsSync(path.join(SESSIONS_DIR, number.id))) {
+          await prisma.whatsAppChannel.update({ where: { id: number.id }, data: { status: 'DISCONNECTED' } }).catch(() => {});
+          continue;
+        }
+        await this.createSession(number.id).catch(err => logger.error(`[WhatsApp QR] Number ${number.id} not restored: ${err.message}`));
       }
+
+      // Accounts whose summary says connected: in line with their numbers again
+      const marked = await prisma.tenant.findMany({ where: { sessionStatus: { not: 'DISCONNECTED' } }, select: { id: true } });
+      for (const t of marked) tenants.add(t.id);
+      for (const tenantId of tenants) await qrNumbers.summarize(tenantId).catch(() => {});
     } catch (error) {
       logger.error('Failed to restore sessions', error);
     }
