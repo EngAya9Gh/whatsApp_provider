@@ -19,8 +19,12 @@ const TICKETS = [
   { ...base, id: 't4', createdAt: ago(100), readyAt: null, firstAssignedAt: null, assignedVia: null, assignedToId: 'A' }
 ];
 const fakePrisma = {
-  whatsAppChannel: { findMany: async () => [{ id: 'ch', name: 'Main' }] },
-  ticket: { findMany: async ({ where }) => (where.status ? TICKETS.filter(t => where.status.in.includes(t.status)) : TICKETS) },
+  whatsAppChannel: { findMany: async ({ where }) => [{ id: 'ch', name: 'Main' }, { id: 'ch2', name: 'Sales' }].filter(c => !where.id?.in || where.id.in.includes(c.id)) },
+  ticket: {
+    findMany: async ({ where }) => TICKETS
+      .filter(t => !where.status || where.status.in.includes(t.status))
+      .filter(t => !where.channelId?.in || where.channelId.in.includes(t.channelId))
+  },
   subUser: { findMany: async () => [{ id: 'A', name: 'Ahmad', isActive: true }, { id: 'B', name: 'Basma', isActive: true }] },
   ticketCategory: { findMany: async () => [{ id: 'c1', name: 'المبيعات' }] }
 };
@@ -63,4 +67,13 @@ test('time to open: every ticket a team member opened, by whoever opened it firs
   assert.deepStrictEqual([ahmad.openedFirst, ahmad.avgOpenMinutes], [2, 1.25]);
   const basma = data.agents.find(a => a.id === 'B');
   assert.deepStrictEqual([basma.openedFirst, basma.avgOpenMinutes], [1, 2]);
+});
+
+test('an employee limited to some numbers sees only their numbers, and is refused another one', async () => {
+  const theirs = await analytics.getTicketAnalytics('T', { days: 7, allowedIds: ['ch2'] });
+  assert.strictEqual(theirs.summary.opened, 0, 'the tickets of a number they do not work on are not theirs');
+  const mine = await analytics.getTicketAnalytics('T', { days: 7, allowedIds: ['ch'] });
+  assert.strictEqual(mine.summary.opened, 4);
+  await assert.rejects(analytics.getTicketAnalytics('T', { days: 7, channelId: 'ch', allowedIds: ['ch2'] }), e => e.status === 403 && e.code === 'CHANNEL_NOT_ALLOWED');
+  await assert.rejects(analytics.getMetaAnalytics('T', { days: 7, channelId: 'ch', allowedIds: ['ch2'] }), e => e.status === 403 && e.code === 'CHANNEL_NOT_ALLOWED');
 });

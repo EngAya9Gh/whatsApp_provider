@@ -1,6 +1,7 @@
 // Plan limits for team members, official numbers and numbers linked by QR, and add-ons on top of them.
 // Limits come from the plan (plan_settings.max_users / max_numbers / max_qr_numbers; null = no limit, the
-// default for the first two; one QR number unless the admin changes it), plus the
+// default for the first two; one QR number unless the admin changes it), or from the account's own limit when
+// the admin set one (tenant.customFeatures.limits.maxNumbers / maxQrNumbers, in place of the plan's), plus the
 // account's ACTIVE add-ons. Add-on prices (SAR per month, before VAT) are set by the admin in Settings; no price
 // = not for sale. Buying creates an invoice for the rest of this month + VAT; the add-on turns on when the
 // invoice is marked paid, and stays until an admin cancels it.
@@ -31,9 +32,21 @@ const usedOf = (tenantId, kind) => {
   return prisma.whatsAppChannel.count({ where: { tenantId, providerType: 'META_CLOUD' } });
 };
 
-/** { USERS: { included, extra, limit, used, price }, NUMBERS: {…} }; limit null = no limit */
+/**
+ * The account's own limit for this plan key (customFeatures.limits), set by the admin for this account only:
+ * a whole number (0 included), or null when the account follows its plan.
+ */
+function ownLimitOf(customFeatures, planKey) {
+  const value = customFeatures?.limits?.[planKey];
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * { USERS: { included, extra, limit, used, price, planIncluded, custom }, NUMBERS: {…}, QR_NUMBERS: {…} }
+ * included: what the account gets before add-ons (its own limit, else the plan's); limit null = no limit.
+ */
 async function limits(tenantId) {
-  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { plan: true } });
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, customFeatures: true } });
   if (!tenant) throw bad('Tenant not found', 404);
   const [plan, data, active] = await Promise.all([
     prisma.planSetting.findUnique({ where: { planCode: tenant.plan } }),
@@ -43,9 +56,14 @@ async function limits(tenantId) {
   const extraOf = Object.fromEntries(active.map(a => [a.kind, a._sum.quantity || 0]));
   const out = {};
   for (const kind of Object.keys(KINDS)) {
-    const included = plan?.[KINDS[kind].planKey] ?? null;
+    const planIncluded = plan?.[KINDS[kind].planKey] ?? null;
+    const own = ownLimitOf(tenant.customFeatures, KINDS[kind].planKey);
+    const included = own ?? planIncluded;
     const extra = extraOf[kind] || 0;
-    out[kind] = { included, extra, limit: included === null ? null : included + extra, used: await usedOf(tenantId, kind), price: priceOf(data, kind) };
+    out[kind] = {
+      included, extra, limit: included === null ? null : included + extra, used: await usedOf(tenantId, kind), price: priceOf(data, kind),
+      planIncluded, custom: own !== null
+    };
   }
   return out;
 }
@@ -55,7 +73,7 @@ async function assertCanAdd(tenantId, kind) {
   const l = (await limits(tenantId))[kind];
   if (l.limit !== null && l.used >= l.limit) {
     const what = WHAT[kind];
-    throw bad(`Your plan includes ${l.limit} ${what}. Buy an add-on from Billing or upgrade the plan.`, 402, 'LIMIT_REACHED');
+    throw bad(`Your account includes ${l.limit} ${what}. Buy an add-on from Billing or upgrade the plan.`, 402, 'LIMIT_REACHED');
   }
   return l;
 }
@@ -113,4 +131,4 @@ async function cancel(id) {
   return prisma.addonPurchase.update({ where: { id }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
 }
 
-module.exports = { KINDS, limits, assertCanAdd, prorate, quote, request, onInvoicePaid, list, cancel };
+module.exports = { KINDS, ownLimitOf, limits, assertCanAdd, prorate, quote, request, onInvoicePaid, list, cancel };

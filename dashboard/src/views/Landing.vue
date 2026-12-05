@@ -415,7 +415,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import axios from 'axios'
 import TechProviderBadge from '../components/TechProviderBadge.vue'
@@ -689,7 +689,21 @@ const toggleLanguage = () => {
 
 onMounted(() => {
   fetchPlans()
+  showChatWidget()
 })
+onBeforeUnmount(() => document.documentElement.classList.remove('landing-chat'))
+
+// Our website chat widget, on the landing page only. The login and the dashboard are the same app, so the
+// widget stays loaded when the visitor moves on, hidden (see the style below) until they come back here.
+function showChatWidget() {
+  document.documentElement.classList.add('landing-chat')
+  if (!COMPANY.chatWidgetId || window.__wakeelChat || document.querySelector('script[src*="webchat/widget.js"]')) return
+  const script = document.createElement('script')
+  script.src = '/api/v1/webchat/widget.js'
+  script.dataset.id = COMPANY.chatWidgetId
+  script.async = true
+  document.body.appendChild(script)
+}
 
 const fetchPlans = async () => {
   try {
@@ -722,6 +736,11 @@ const fetchPlans = async () => {
   }
 }
 </script>
+
+<style>
+/* The chat widget shows on the landing page only */
+html:not(.landing-chat) #wakeel-chat { display: none !important; }
+</style>
 
 <style scoped>
 /* Root Styling */

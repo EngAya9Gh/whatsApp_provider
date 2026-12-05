@@ -16,5 +16,7 @@ export const COMPANY = {
   // Date of the current version of the terms (and of the privacy policy, unless privacyUpdated is set)
   legalUpdated: '2026-11-02',
   // The privacy policy changed on its own: hosting providers and public-authority requests
-  privacyUpdated: '2026-11-09'
+  privacyUpdated: '2026-11-09',
+  // Our own website chat widget (Wakeel's account → Website chat), shown on the landing page
+  chatWidgetId: 'e3ba180b-dd5e-49bf-ac27-ce373cc2fdf9'
 }

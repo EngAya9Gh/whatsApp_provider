@@ -72,3 +72,33 @@ test('an add-on: invoice for the rest of the month + VAT, on when paid, off when
   assert.strictEqual((await addons.limits('T')).USERS.limit, 2);
   await assert.rejects(addons.quote('USERS', 50), (e) => e.status === 400);
 });
+
+test('the account\'s own number limits replace the plan\'s; add-ons count on top; cleared = the plan again', { skip, timeout: 30000 }, async () => {
+  await prisma.planSetting.update({ where: { planCode: 'STARTER' }, data: { maxNumbers: 1, maxQrNumbers: 1 } });
+  const setOwn = (limits) => prisma.tenant.update({ where: { id: 'T' }, data: { customFeatures: limits ? { limits } : {} } });
+  const qrRow = (n) => prisma.whatsAppChannel.create({ data: { tenantId: 'T', providerType: 'BAILEYS', name: `QR ${n}`, status: 'CONNECTED' } });
+
+  await setOwn({ maxQrNumbers: 3, maxNumbers: 0 });
+  let l = await addons.limits('T');
+  assert.deepStrictEqual([l.QR_NUMBERS.included, l.QR_NUMBERS.planIncluded, l.QR_NUMBERS.custom, l.QR_NUMBERS.limit], [3, 1, true, 3]);
+  assert.deepStrictEqual([l.NUMBERS.included, l.NUMBERS.custom, l.NUMBERS.limit], [0, true, 0], '0 is a limit: no Meta number for this account');
+  await assert.rejects(addons.assertCanAdd('T', 'NUMBERS'), (e) => e.status === 402 && e.code === 'LIMIT_REACHED');
+
+  await qrRow(1); await qrRow(2);
+  await addons.assertCanAdd('T', 'QR_NUMBERS');
+  await qrRow(3);
+  await assert.rejects(addons.assertCanAdd('T', 'QR_NUMBERS'), (e) => e.code === 'LIMIT_REACHED', 'three of three');
+
+  await prisma.addonPurchase.create({ data: { tenantId: 'T', kind: 'QR_NUMBERS', quantity: 1, unitPrice: 20, status: 'ACTIVE' } });
+  l = await addons.limits('T');
+  assert.strictEqual(l.QR_NUMBERS.limit, 4, 'an add-on still adds to the account\'s own limit');
+  await addons.assertCanAdd('T', 'QR_NUMBERS');
+
+  await setOwn({ maxQrNumbers: '9', maxNumbers: -1 });
+  l = await addons.limits('T');
+  assert.deepStrictEqual([l.QR_NUMBERS.included, l.QR_NUMBERS.custom, l.NUMBERS.included, l.NUMBERS.custom], [1, false, 1, false], 'anything but a whole number = the plan');
+
+  await setOwn(null);
+  l = await addons.limits('T');
+  assert.deepStrictEqual([l.QR_NUMBERS.included, l.QR_NUMBERS.limit, l.USERS.custom], [1, 2, false]);
+});

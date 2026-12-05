@@ -146,14 +146,14 @@
           <h2 class="td-h2">{{ t('الحدود والإضافات', 'Limits & add-ons') }}</h2>
           <div v-if="addons" class="grid grid-cols-2 gap-3">
             <div v-for="(l, kind) in addons.limits" :key="kind" class="td-stat">
-              <span class="td-stat-label">{{ kind === 'USERS' ? t('أعضاء الفريق', 'Team members') : t('أرقام واتساب', 'WhatsApp numbers') }}</span>
+              <span class="td-stat-label">{{ kind === 'USERS' ? t('أعضاء الفريق', 'Team members') : kind === 'QR_NUMBERS' ? t('أرقام الباركود (QR)', 'QR numbers') : t('أرقام واتساب (ميتا)', 'WhatsApp numbers (Meta)') }}</span>
               <span class="td-stat-value">{{ l.used }} <small>/ {{ l.limit === null ? '∞' : l.limit }}</small></span>
-              <span class="td-stat-hint">{{ t('الباقة', 'Plan') }} {{ l.included === null ? t('بلا حد', 'no limit') : l.included }}{{ l.extra ? ` + ${l.extra} ${t('إضافة', 'add-on')}` : '' }}</span>
+              <span class="td-stat-hint">{{ l.custom ? t('خاص بالحساب', 'This account') : t('الباقة', 'Plan') }} {{ l.included === null ? t('بلا حد', 'no limit') : l.included }}{{ l.extra ? ` + ${l.extra} ${t('إضافة', 'add-on')}` : '' }}</span>
             </div>
           </div>
           <div v-if="addons?.purchases?.length" class="mt-3">
             <div v-for="a in addons.purchases" :key="a.id" class="td-row">
-              <span>{{ a.kind === 'USERS' ? t('عضو فريق', 'Team member') : t('رقم', 'Number') }} × {{ a.quantity }} · {{ a.unitPrice }} {{ t('ر.س/شهر', 'SAR/mo') }}</span>
+              <span>{{ a.kind === 'USERS' ? t('عضو فريق', 'Team member') : a.kind === 'QR_NUMBERS' ? t('رقم باركود', 'QR number') : t('رقم ميتا', 'Meta number') }} × {{ a.quantity }} · {{ a.unitPrice }} {{ t('ر.س/شهر', 'SAR/mo') }}</span>
               <span class="flex items-center gap-2">
                 <span class="td-tag" :class="a.status === 'ACTIVE' ? 'green' : a.status === 'PENDING' ? 'amber' : ''">{{ a.status === 'PENDING' ? t('بانتظار الدفع', 'Awaiting payment') : a.status === 'ACTIVE' ? t('فعّالة', 'Active') : t('ملغاة', 'Cancelled') }}</span>
                 <button v-if="a.status !== 'CANCELLED'" type="button" class="td-link danger" @click="cancelAddon(a)">{{ t('إلغاء', 'Cancel') }}</button>
@@ -227,6 +227,24 @@
               <button type="button" :class="{ on: aiQuotaTokens === '' }" @click="aiQuotaTokens = ''">{{ t('حسب الباقة', 'Plan') }}</button>
               <button v-for="n in [100000, 1000000]" :key="n" type="button" :class="{ on: aiQuotaTokens === n }" @click="aiQuotaTokens = n">{{ fmt(n) }}</button>
               <button type="button" :class="{ on: aiQuotaTokens === 0 }" @click="aiQuotaTokens = 0">{{ t('بدون', 'None') }}</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="number-limits" class="td-card">
+          <h2 class="td-h2">{{ t('حد الأرقام لهالحساب', 'Number limits for this account') }}</h2>
+          <p class="td-help">{{ t('كم رقم بيقدر يربط هالحساب، بدل حد الباقة. فاضي = حسب الباقة. 0 = ما بيقدر يربط. الإضافات اللي بيشتريها بتنزاد فوق هالحد.', 'How many numbers this account can link, in place of the plan\'s limit. Empty = the plan. 0 = none. Add-ons they buy count on top.') }}</p>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div v-for="row in numberLimitRows" :key="row.key" class="flex flex-col gap-2">
+              <b class="text-sm">{{ row.label }}</b>
+              <div class="flex items-center gap-3 flex-wrap">
+                <input v-model="row.model.value" type="number" min="0" step="1" dir="ltr" :placeholder="planLimitText(row.planKey)" class="td-input w-32" />
+                <div class="td-chips">
+                  <button type="button" :class="{ on: row.model.value === '' }" @click="row.model.value = ''">{{ t('حسب الباقة', 'Plan') }}</button>
+                  <button type="button" :class="{ on: row.model.value === 0 }" @click="row.model.value = 0">{{ t('ولا رقم', 'None') }}</button>
+                </div>
+              </div>
+              <small class="td-note m-0">{{ t('الباقة', 'Plan') }}: {{ planLimitText(row.planKey) }}<template v-if="addons?.limits?.[row.kind]"> · {{ t('مربوط هلق', 'Linked now') }}: {{ addons.limits[row.kind].used }}</template></small>
             </div>
           </div>
         </section>
@@ -691,6 +709,29 @@ const metaFeesPaidBy = computed({
     setCustom('billing', Object.keys(billing).length ? billing : undefined)
   }
 })
+// The account's own number limits (customFeatures.limits), in place of the plan's: addon.service reads them
+const ownLimit = (planKey) => computed({
+  get: () => settingsForm.value.customFeatures?.limits?.[planKey] ?? '',
+  set: (value) => {
+    const n = value === '' || value === null ? null : Math.max(0, Math.floor(Number(value)))
+    const limits = { ...(settingsForm.value.customFeatures?.limits || {}) }
+    if (n === null || Number.isNaN(n)) delete limits[planKey]
+    else limits[planKey] = n
+    setCustom('limits', Object.keys(limits).length ? limits : undefined)
+  }
+})
+const metaNumberLimit = ownLimit('maxNumbers')
+const qrNumberLimit = ownLimit('maxQrNumbers')
+const numberLimitRows = computed(() => [
+  { key: 'meta', kind: 'NUMBERS', planKey: 'maxNumbers', label: t('أرقام واتساب الرسمية (ميتا)', 'Official WhatsApp numbers (Meta)'), model: metaNumberLimit },
+  { key: 'qr', kind: 'QR_NUMBERS', planKey: 'maxQrNumbers', label: t('أرقام الباركود (QR)', 'QR numbers'), model: qrNumberLimit }
+])
+const planLimitText = (planKey) => {
+  const plan = dbPlans.value.find(p => p.planCode === tenant.value?.plan)
+  if (!plan) return '—'
+  const n = plan[planKey]
+  return n === null || n === undefined ? t('بلا حد', 'no limit') : String(n)
+}
 const aiQuotaTokens = computed({
   get: () => settingsForm.value.customFeatures?.aiQuota?.monthlyTokens ?? '',
   set: (value) => {
@@ -747,6 +788,7 @@ const changed = computed(() => {
     limit: before.monthlyLimit !== now.monthlyLimit,
     features: pick(before.customFeatures, isFeature) !== pick(now.customFeatures, isFeature),
     ai: pick(before.customFeatures, k => k === 'aiQuota') !== pick(now.customFeatures, k => k === 'aiQuota'),
+    numbers: pick(before.customFeatures, k => k === 'limits') !== pick(now.customFeatures, k => k === 'limits'),
     billing: before.deductBalance !== now.deductBalance || before.currency !== now.currency
       || pick(before.customFeatures, k => k === 'billing') !== pick(now.customFeatures, k => k === 'billing')
   }
@@ -755,6 +797,7 @@ const changedLabels = computed(() => [
   changed.value.limit && t('حد الرسائل', 'Message limit'),
   changed.value.features && t('الميزات', 'Features'),
   changed.value.ai && t('حصة الذكاء الاصطناعي', 'AI quota'),
+  changed.value.numbers && t('حد الأرقام', 'Number limits'),
   changed.value.billing && t('قواعد الفوترة', 'Billing rules')
 ].filter(Boolean))
 const discardChanges = () => { settingsForm.value = JSON.parse(saved.value) }
@@ -765,7 +808,7 @@ const TAB_KEYS = ['overview', 'access', 'billing', 'channels', 'support']
 const tab = ref(TAB_KEYS.includes(String(route.hash).slice(1)) ? String(route.hash).slice(1) : 'overview')
 const tabs = computed(() => [
   { key: 'overview', icon: 'grid', label: t('نظرة عامة', 'Overview') },
-  { key: 'access', icon: 'sliders', label: t('الباقة والصلاحيات', 'Plan & access'), dirty: changed.value.limit || changed.value.features || changed.value.ai },
+  { key: 'access', icon: 'sliders', label: t('الباقة والصلاحيات', 'Plan & access'), dirty: changed.value.limit || changed.value.features || changed.value.ai || changed.value.numbers },
   { key: 'billing', icon: 'wallet', label: t('المحفظة والفوترة', 'Wallet & billing'), dirty: changed.value.billing },
   { key: 'channels', icon: 'phone', label: t('الأرقام والـ API', 'Numbers & API') },
   { key: 'support', icon: 'shield', label: t('الدعم والأمان', 'Support & security') }
@@ -858,6 +901,7 @@ const updateSettings = async () => {
   try {
     const res = await axios.put(api('/settings'), settingsForm.value, auth())
     applyTenant({ ...tenant.value, ...res.data.data })
+    loadAddons() // the account's number limits may have changed
     notify(t('انحفظت التغييرات', 'Changes saved'))
   } catch (err) {
     notify(errText(err, t('ما انحفظت التغييرات', 'Could not save')), 'err')

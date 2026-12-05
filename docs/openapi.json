@@ -2863,7 +2863,7 @@
                 "example": {
                   "error": {
                     "code": "LIMIT_REACHED",
-                    "message": "Your plan includes 1 numbers linked by QR. Buy an add-on from Billing or upgrade the plan."
+                    "message": "Your account includes 1 numbers linked by QR. Buy an add-on from Billing or upgrade the plan."
                   }
                 }
               }

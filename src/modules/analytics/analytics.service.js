@@ -93,17 +93,28 @@ const pickupMs = (t) => (t.firstAssignedAt && t.readyAt ? Math.max(0, t.firstAss
 const firstReplyMs = (t) => (t.firstResponseAt ? Math.max(0, t.firstResponseAt - (t.readyAt || t.createdAt)) : null);
 const openMs = (t) => (t.firstOpenedAt && t.readyAt ? Math.max(0, t.firstOpenedAt - t.readyAt) : null);
 
+/**
+ * allowedIds: the numbers an employee limited to some numbers may see (null = every number). Asking for another
+ * number is refused, as everywhere else.
+ */
+function assertAllowed(channelId, allowedIds) {
+  if (channelId && allowedIds && !allowedIds.map(String).includes(String(channelId))) {
+    throw { status: 403, message: 'You do not have access to this number', code: 'CHANNEL_NOT_ALLOWED' };
+  }
+}
+
 class AnalyticsService {
   // ═══════════════════════════════════════════════════════════
   // Meta (Cloud API) analytics: conversations, tickets, team, stages
   // ═══════════════════════════════════════════════════════════
-  async getMetaAnalytics(tenantId, { days, channelId } = {}) {
+  async getMetaAnalytics(tenantId, { days, channelId, allowedIds = null } = {}) {
+    assertAllowed(channelId, allowedIds);
     const range = buildRange(days);
     const { start, end, prevStart } = range;
     const timezone = await shiftService.getTimezone(tenantId);
 
     const metaChannels = await prisma.whatsAppChannel.findMany({
-      where: { tenantId, providerType: 'META_CLOUD' },
+      where: { tenantId, providerType: 'META_CLOUD', ...(allowedIds && { id: { in: allowedIds.map(String) } }) },
       select: { id: true, name: true, phoneNumber: true, displayPhoneNumber: true }
     });
     const channelIds = channelId ? metaChannels.filter(c => c.id === channelId).map(c => c.id) : metaChannels.map(c => c.id);
@@ -246,7 +257,7 @@ class AnalyticsService {
       tenantId,
       campaignType: { in: META_CAMPAIGN_TYPES },
       createdAt: { gte: start, lt: end },
-      ...(channelId ? { channelId } : {})
+      ...(channelId ? { channelId } : allowedIds ? { channelId: { in: channelIds } } : {})
     };
     const [campaigns, targetStatuses] = await Promise.all([
       prisma.campaign.findMany({
@@ -317,7 +328,7 @@ class AnalyticsService {
     // Latest activity on the Meta numbers, whatever the period — explains an empty period
     const [lastApi, lastCampaign] = await Promise.all([
       prisma.messageLog.findFirst({ where: { tenantId, channelId: { in: channelIds } }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
-      prisma.campaign.findFirst({ where: { tenantId, campaignType: { in: META_CAMPAIGN_TYPES }, ...(channelId ? { channelId } : {}) }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } })
+      prisma.campaign.findFirst({ where: { tenantId, campaignType: { in: META_CAMPAIGN_TYPES }, ...(channelId ? { channelId } : allowedIds ? { channelId: { in: channelIds } } : {}) }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } })
     ]);
     const lastChat = threads.reduce((max, t) => (t.lastMessageAt && (!max || t.lastMessageAt > max) ? t.lastMessageAt : max), null);
 
@@ -415,13 +426,14 @@ class AnalyticsService {
    * first reply  ready → the first reply a person wrote to the customer
    * Times in minutes with two decimals, so the dashboard can show seconds.
    */
-  async getTicketAnalytics(tenantId, { days, channelId } = {}) {
+  async getTicketAnalytics(tenantId, { days, channelId, allowedIds = null } = {}) {
+    assertAllowed(channelId, allowedIds);
     const range = buildRange(days);
     const { start, end, prevStart } = range;
     const timezone = await shiftService.getTimezone(tenantId);
 
     const channels = await prisma.whatsAppChannel.findMany({
-      where: { tenantId, providerType: { in: LIVE_CHAT_PROVIDERS } },
+      where: { tenantId, providerType: { in: LIVE_CHAT_PROVIDERS }, ...(allowedIds && { id: { in: allowedIds.map(String) } }) },
       select: { id: true, name: true, phoneNumber: true, displayPhoneNumber: true }
     });
     const channelIds = channelId ? channels.filter(c => c.id === channelId).map(c => c.id) : channels.map(c => c.id);

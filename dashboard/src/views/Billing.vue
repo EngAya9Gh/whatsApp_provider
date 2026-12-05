@@ -115,7 +115,7 @@
         <div v-for="c in addonCards" :key="c.kind" class="addon-box">
           <div class="addon-name">{{ c.name }}</div>
           <div class="addon-used"><b>{{ c.used }}</b> / {{ c.limit === null ? (isAr ? 'بلا حد' : 'no limit') : c.limit }}</div>
-          <div class="addon-sub">{{ isAr ? 'من الباقة' : 'In the plan' }}: {{ c.included === null ? '∞' : c.included }}<template v-if="c.extra"> · {{ isAr ? 'إضافات' : 'add-ons' }}: {{ c.extra }}</template></div>
+          <div class="addon-sub">{{ c.custom ? (isAr ? 'المخصص لحسابك' : 'Set for your account') : (isAr ? 'من الباقة' : 'In the plan') }}: {{ c.included === null ? '∞' : c.included }}<template v-if="c.extra"> · {{ isAr ? 'إضافات' : 'add-ons' }}: {{ c.extra }}</template></div>
           <template v-if="c.price !== null && isOwner">
             <div class="addon-buy">
               <input v-model.number="addonQty[c.kind]" type="number" min="1" max="20" />
