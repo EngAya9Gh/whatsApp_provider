@@ -141,9 +141,6 @@ Success answers are JSON with \`"success": true\`. Failures carry an HTTP status
 | 429 | Rate limit: 30 messages per minute to one recipient; 3 OTPs per 15 minutes to one phone. Headers X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After say when to retry |
 
 ## Webhooks (Wakeel calling you)
-There are two kinds. New integrations (AI agents, CRMs, help desks) should use the **signed webhooks**.
-
-### Signed webhooks
 One format for every channel: WhatsApp (Meta Cloud and QR numbers), Instagram, Messenger, TikTok and the
 website widget. Register an HTTPS endpoint on **Developer Tools → Signed webhooks**, or from your own system
 with an API key (\`POST /api/v1/webhooks\`, tag **Webhooks** below). The answer shows the endpoint's signing
@@ -237,12 +234,6 @@ replies (flows, auto replies, AI agent) on the channels your bot answers, so tha
 
 Not sent: answers to Wakeel's rating request (they become the ticket's rating), messages Meta's own AI agent
 answers (standby), WhatsApp QR groups and status updates.
-
-### CRM webhook (older format)
-On **Developer Tools → CRM webhook** set one Webhook URL to receive Meta Cloud messages and delivery statuses
-in Meta's own format, plus \`client.sync\`, \`ticket.sync\` and \`ticket.rated\`, and a CRM base URL + token for
-contact sync. It is unsigned and not retried; it keeps working as before. The payloads are at the end of this
-page under **Webhooks**, marked "CRM webhook".
 `;
 
 function buildSpec(serverUrl = 'http://localhost:3000') {
@@ -681,75 +672,6 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
         'PaymentEventData', paymentExample({ status: 'canceled' })),
       'webhook.test': signedEvent('webhook.test', 'Test event', 'Sent by "Send test" on Developer Tools or POST /api/v1/webhooks/{id}/test. Answer 2xx.',
         null, { endpoint_id: '674a1f2c3d4e5f6789012345', message: 'This is a test event from Wakeel. Answer with any 2xx status to confirm it arrived.' }),
-      incomingMessage: {
-        post: {
-          summary: 'CRM webhook · A customer wrote to one of your Meta Cloud numbers',
-          description: 'POSTed to your Webhook URL (Developer Tools) for each message a customer sends to a **Meta Cloud** number, unless incoming messages are turned off there. The body is the message exactly as Meta\'s Cloud API delivers it (one message per call); `metadata.phone_number_id` says which number received it, `contacts[0].profile.name` the customer\'s WhatsApp name, `messages[0].from` their phone. Messages to QR-connected numbers are not forwarded. Answer 200 within 5 seconds; a failed delivery is not retried.\n\nAuthentication: the header you configured in Developer Tools (name and value), otherwise `X-Webhook-Key: <your API token>` when a CRM token is set.',
-          requestBody: jsonBody(ref('MetaEnvelope'), {
-            object: 'whatsapp_business_account',
-            entry: [{
-              id: '102290129340398',
-              changes: [{
-                field: 'messages',
-                value: {
-                  metadata: { phone_number_id: '106540352242922' },
-                  contacts: [{ profile: { name: 'Sara' }, wa_id: '966500000000' }],
-                  messages: [{ from: '966500000000', id: 'wamid.HBgMOTY2NTAwMDAwMDAwFQIAEhggNzY4QUFCQzAwMDAwMDAwMAA=', timestamp: '1764320000', type: 'text', text: { body: 'When does my order arrive?' } }]
-                }
-              }]
-            }]
-          }),
-          responses: { 200: { description: 'Received' } }
-        }
-      },
-      messageStatus: {
-        post: {
-          summary: 'CRM webhook · Delivery status of a message you sent from a Meta Cloud number',
-          description: 'POSTed to your Webhook URL when Meta reports `sent`, `delivered`, `read` or `failed` for a message of a Meta Cloud number, unless statuses are turned off in Developer Tools. Same envelope as incoming messages, with `statuses` instead of `messages`; `statuses[0].id` is the `metaMessageId` returned when you sent it. A `failed` status carries Meta\'s `errors`.',
-          requestBody: jsonBody(ref('MetaEnvelope'), {
-            object: 'whatsapp_business_account',
-            entry: [{
-              id: '102290129340398',
-              changes: [{
-                field: 'messages',
-                value: {
-                  messaging_product: 'whatsapp',
-                  metadata: { phone_number_id: '106540352242922' },
-                  statuses: [{ id: 'wamid.HBgMOTY2NTAwMDAwMDAwFQIAERgSNzY4QUFCQzAwMDAwMDAwMAA=', status: 'delivered', timestamp: '1764320060', recipient_id: '966500000000' }]
-                }
-              }]
-            }]
-          }),
-          responses: { 200: { description: 'Received' } }
-        }
-      },
-      clientSync: {
-        post: {
-          summary: 'CRM webhook · A new customer: create or find them in your CRM',
-          description: 'Sent when a message goes to, or comes from, a phone that is new to the account. If a **CRM Base URL** and token are set in Developer Tools, Wakeel instead POSTs `{ "phone", "name" }` to `<CRM Base URL>/api/v1/integrations/provider/sync-contact` with `Authorization: Bearer <token>` and expects `{ "client_id": "...", "is_new": true|false }` back; the `client_id` is then stored on the conversation and sent with its tickets. Otherwise this event goes to the Webhook URL and your reply may carry `client_id` too.',
-          requestBody: jsonBody(ref('Event'), { event: 'client.sync', data: { phone: '966500000000', name: 'Sara' } }),
-          responses: { 200: jsonResponse('Optional: the customer\'s id in your system', { type: 'object', properties: { client_id: { type: 'string' }, is_new: { type: 'boolean' } } }) }
-        }
-      },
-      ticketSync: {
-        post: {
-          summary: 'CRM webhook · A ticket was opened, resolved or closed',
-          description: 'Sent to the Webhook URL when a ticket changes state, with the conversation and customer it belongs to. `status` is `open`, `resolved` or `closed`. If your reply contains a ticket id, Wakeel keeps it as the ticket\'s `crmTicketId`.',
-          requestBody: jsonBody(ref('Event'), {
-            event: 'ticket.sync',
-            data: { phone: '966500000000', name: 'Sara', thread_id: '66a1f2c3d4e5f67890123456', ticket_id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b', ticket_number: 'T-1042', category_name: 'Delivery', status: 'resolved', subject: 'Late delivery', description: 'Order resent', summary: null, rating: null }
-          }),
-          responses: { 200: { description: 'Received' } }
-        }
-      },
-      ticketRated: {
-        post: {
-          summary: 'CRM webhook · The customer rated a closed ticket',
-          description: 'Sent to the Webhook URL when the customer answers the rating request after a ticket is closed. `rating` is 1 to 5.',
-          requestBody: jsonBody(ref('Event'), { event: 'ticket.rated', data: { ticket_id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b', thread_id: '66a1f2c3d4e5f67890123456', rating: 5 } }),
-          responses: { 200: { description: 'Received' } }
-        }
-      }
     },
 
     components: {
@@ -814,7 +736,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
             unreadCount: { type: 'integer' },
             tagIds: { type: 'array', items: { type: 'string' } },
             stageId: { type: ['string', 'null'] },
-            crmClientId: { type: ['string', 'null'], description: 'The customer\'s id in your CRM, from client.sync' },
+            crmClientId: { type: ['string', 'null'], description: 'The customer\'s id in your CRM' },
             channel: { type: 'object', properties: { id: UUID, phoneNumber: { type: ['string', 'null'] }, displayPhoneNumber: { type: ['string', 'null'] }, name: { type: ['string', 'null'] }, providerType: { type: 'string' } } }
           }
         },
@@ -875,47 +797,6 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
             category: { type: ['object', 'null'], properties: { id: UUID, name: { type: 'string' } } },
             contact: { type: ['object', 'null'], description: 'In list responses: the customer of the conversation', properties: { name: { type: ['string', 'null'] }, phone: { type: 'string' } } }
           }
-        },
-        MetaEnvelope: {
-          type: 'object',
-          description: 'The WhatsApp Cloud API webhook format',
-          properties: {
-            object: { type: 'string', const: 'whatsapp_business_account' },
-            entry: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string', description: 'WhatsApp Business Account id' },
-                  changes: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        field: { type: 'string', const: 'messages' },
-                        value: {
-                          type: 'object',
-                          properties: {
-                            messaging_product: { type: 'string' },
-                            metadata: { type: 'object', properties: { phone_number_id: { type: 'string' }, display_phone_number: { type: 'string' } } },
-                            contacts: { type: 'array', items: { type: 'object', properties: { wa_id: { type: 'string' }, profile: { type: 'object', properties: { name: { type: 'string' } } } } } },
-                            messages: { type: 'array', items: { type: 'object', description: 'A Cloud API message: from, id, timestamp, type (text, image, audio, video, document, location, interactive, button, reaction, …) and the field of that type' } },
-                            statuses: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['sent', 'delivered', 'read', 'failed'] }, timestamp: { type: 'string' }, recipient_id: { type: 'string' }, errors: { type: 'array', items: { type: 'object', properties: { code: { type: 'integer' }, title: { type: 'string' }, message: { type: 'string' } } } } } } }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        Event: {
-          type: 'object',
-          description: 'CRM webhook payload (older format)',
-          properties: { event: { type: 'string', enum: ['client.sync', 'ticket.sync', 'ticket.rated'] }, data: { type: 'object', additionalProperties: true } },
-          required: ['event', 'data']
         },
         WebhookEndpoint: {
           type: 'object',
