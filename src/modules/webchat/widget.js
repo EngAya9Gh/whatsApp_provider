@@ -2,6 +2,12 @@
  * Wakeel website chat widget.
  * <script src="https://provider.wakeel.cc/api/v1/webchat/widget.js" data-id="WIDGET_ID" async></script>
  * Self-contained: no libraries, its own styles inside a shadow root, so it never clashes with the site.
+ *
+ * Signed-in users (a customer portal, an ERP): before the script, the page says who the user is, with a hash
+ * its server makes (HMAC-SHA256 of the id with the widget's identity secret):
+ *   window.WakeelChatUser = { id: '123', hash: '…', name: '…', email: '…', phone: '…', attributes: { … } };
+ * Later (a single-page app): WakeelChat.identify({ … }) after a login, WakeelChat.logout() after a logout.
+ * Also WakeelChat.open() / WakeelChat.close().
  */
 (function () {
   'use strict';
@@ -41,7 +47,15 @@
     }
   };
 
-  var state = { config: null, me: read(STORE_KEY) || {}, messages: {}, pending: [], open: false, lastAt: null, timer: null, req: null, fails: 0, unread: 0, dead: false };
+  /** The signed-in user the page passed, or null (an anonymous visitor) */
+  function pageUser() {
+    var u = window.WakeelChatUser;
+    return u && typeof u === 'object' && u.id != null && String(u.id) !== '' && typeof u.hash === 'string' ? u : null;
+  }
+
+  var state = { config: null, me: read(STORE_KEY) || {}, user: pageUser(), messages: {}, pending: [], open: false, lastAt: null, timer: null, req: null, fails: 0, unread: 0, dead: false };
+  // A user's conversation is never shown to someone else or after a logout; a user who just signed in gets theirs
+  if (String(state.me.userId || '') !== String(state.user ? state.user.id : '')) { state.me = {}; write(STORE_KEY, null); }
   var t = T.ar;
   var ui = {};
 
@@ -67,10 +81,24 @@
   }
 
   function session() {
-    return api('POST', '/session', { visitorId: state.me.visitorId, token: state.me.token }).then(function (s) {
+    var body = { visitorId: state.me.visitorId, token: state.me.token };
+    if (state.user) body.user = state.user;
+    return api('POST', '/session', body).then(function (s) {
       if (s.visitorId !== state.me.visitorId) { state.messages = {}; state.lastAt = null; }
       state.me.visitorId = s.visitorId; state.me.token = s.token; state.me.ref = s.ref;
+      if (s.user) state.me.userId = String(s.user.id); else delete state.me.userId;
       save();
+    }, function (err) {
+      // The server refused the page's user (wrong hash, signed-in users off): tell the developer, and go on as
+      // an anonymous visitor unless the widget is for signed-in users only
+      if (state.user && (err.code === 'BAD_USER_HASH' || err.code === 'BAD_USER' || err.code === 'IDENTITY_OFF')) {
+        if (window.console) console.warn('[Wakeel chat] ' + err.message);
+        state.user = null;
+        if (state.config && state.config.identityRequired) { state.waitingForUser = true; remove(); throw err; }
+        return session();
+      }
+      if (err.code === 'IDENTITY_REQUIRED') { state.waitingForUser = true; remove(); }
+      throw err;
     });
   }
 
@@ -241,6 +269,7 @@
 
   function needsForm() {
     var c = state.config;
+    if (state.user) return false; // the site already told us who they are
     if (state.me.started || Object.keys(state.messages).length) return false;
     return !!(c.askName || c.askPhone !== 'OFF');
   }
@@ -271,7 +300,7 @@
   function setStatus(online) {
     ui.status.textContent = '';
     ui.status.appendChild(el('span', { class: 'dot' + (online ? '' : ' off') }));
-    var first = String(state.me.name || '').split(' ')[0];
+    var first = String((state.user && state.user.name) || state.me.name || '').split(' ')[0];
     ui.status.appendChild(document.createTextNode((first ? t.hello + ' ' + first + ' · ' : '') + (online ? t.online : t.offline)));
   }
   function showError(text) {
@@ -418,22 +447,30 @@
     grow();
     send(text, null);
   }
-  function send(text, interactiveId) {
-    state.pending.push({ text: text });
+  function send(text, interactiveId, retried) {
+    if (state.dead || !ui.body) return;
+    if (!retried) state.pending.push({ text: text });
     render();
     showError('');
     var ready = state.me.visitorId ? Promise.resolve() : session();
     ready.then(function () {
-      return api('POST', '/messages', {
+      var body = {
         text: text, interactiveId: interactiveId || undefined,
-        name: state.me.name, phone: state.me.phone,
         pageUrl: location.href, pageTitle: /^\(\d+\) /.test(document.title) ? baseTitle : document.title
-      });
+      };
+      // A signed-in user's details come from the site each time; an anonymous visitor's from the form
+      if (state.user) body.user = state.user; else { body.name = state.me.name; body.phone = state.me.phone; }
+      return api('POST', '/messages', body);
     }).then(function () {
       state.me.started = true;
       save();
       poll();
     }).catch(function (err) {
+      // The session no longer fits (the user signed in or changed): a new one, and the message once more
+      if (err.status === 401 && !retried) {
+        state.me.visitorId = null;
+        return session().then(function () { send(text, interactiveId, true); }, function () { send(text, interactiveId, true); });
+      }
       state.pending = state.pending.filter(function (p) { return p.text !== text; });
       render();
       if (err.code === 'PHONE_REQUIRED' || err.code === 'BAD_PHONE') { state.me.started = false; save(); showFormIfNeeded(); return showError(t.needPhone); }
@@ -507,16 +544,55 @@
     poll();
   });
 
+  /** A widget for signed-in users only shows nothing to anyone else */
+  function hiddenFor(config) { return !!(config && config.identityRequired && !state.user); }
+
+  /**
+   * The page's signed-in user changed (WakeelChat.identify / logout): the conversation on screen is the old
+   * user's, so it goes, and the new user's (or a new anonymous one) takes its place.
+   */
+  function applyUser(next) {
+    window.WakeelChatUser = next || null;
+    var user = pageUser();
+    if (user && state.user && String(user.id) === String(state.user.id)) {
+      state.user = user; // same person, maybe a new name or details
+      if (ui.status) setStatus(state.config.online);
+      return;
+    }
+    clearTimeout(state.timer);
+    if (state.req) { state.req.abort(); state.req = null; }
+    if (state.open) toggle();
+    state.user = user;
+    state.me = {}; state.messages = {}; state.pending = []; state.lastAt = null; state.unread = 0;
+    write(STORE_KEY, null);
+    if (!state.config) return; // still loading: it starts with this user
+    if (hiddenFor(state.config)) { state.waitingForUser = true; remove(); return; }
+    if (!ui.host) {
+      if (!state.waitingForUser) return; // switched off or not allowed here: a login does not change that
+      state.dead = false; state.waitingForUser = false;
+      build(state.config);
+    } else { render(); setStatus(state.config.online); showFormIfNeeded(); updateBadge(); }
+    if (user) session().then(function () { poll(); }, function () {});
+  }
+
+  window.WakeelChat = {
+    identify: function (user) { applyUser(user); },
+    logout: function () { applyUser(null); },
+    open: function () { if (ui.panel && !state.open) toggle(); },
+    close: function () { if (ui.panel && state.open) toggle(); }
+  };
+
   /** The button shows at once from the settings kept in the browser; the fresh ones follow */
   function start() {
     var kept = read(CONFIG_KEY);
-    if (kept && kept.id === WIDGET_ID) {
+    if (kept && kept.id === WIDGET_ID && !hiddenFor(kept)) {
       state.config = kept;
       build(kept);
       if (state.me.visitorId) poll();
     }
     api('GET', '/config').then(function (config) {
       write(CONFIG_KEY, config);
+      if (hiddenFor(config)) { state.config = config; state.waitingForUser = true; remove(); return; }
       if (state.dead) return;
       if (!ui.host) {
         state.config = config;

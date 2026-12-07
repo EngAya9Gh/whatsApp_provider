@@ -114,6 +114,10 @@
               <a v-if="isWebThread(selectedThread) && selectedThread.contactInfo?.pageUrl" :href="selectedThread.contactInfo.pageUrl" target="_blank" rel="noopener noreferrer" class="web-page" :title="selectedThread.contactInfo.pageUrl">
                 <i class="fas fa-link"></i> {{ selectedThread.contactInfo.pageTitle || (isAr ? 'الصفحة التي كتب منها' : 'Page they wrote from') }}
               </a>
+              <div v-if="selectedThread.contactInfo?.verified || contactAttributes(selectedThread).length" class="contact-attrs">
+                <span v-if="selectedThread.contactInfo?.verified" class="attr-chip verified" :title="isAr ? 'هويته من نظام الشركة نفسه (مستخدم مسجّل الدخول أو قناة API)' : 'Identified by the business\'s own system (signed-in user or API channel)'"><i class="fas fa-circle-check"></i>{{ isAr ? 'مستخدم معرَّف' : 'Identified user' }}</span>
+                <span v-for="[key, value] in contactAttributes(selectedThread)" :key="key" class="attr-chip"><b>{{ key }}:</b> {{ value }}</span>
+              </div>
             </div>
           </div>
           <div class="chat-header-actions">
@@ -733,10 +737,15 @@ const contactSub = (thread) => {
   if (kind === 'META_CLOUD') return thread.contactPhone || ''
   if (kind === 'INSTAGRAM' || kind === 'TIKTOK') return thread.contactInfo?.username ? `@${thread.contactInfo.username}` : kindLabel(kind, isAr.value)
   if (kind === 'MESSENGER') return kindLabel(kind, isAr.value)
+  // Website widget and API channel: what the visitor told us, or what the business's own system said (its user id)
   const info = thread.contactInfo || {}
-  const parts = [info.phone ? `+${info.phone}` : '', info.email || ''].filter(Boolean)
-  return parts.length ? parts.join(' · ') : `${isAr.value ? 'زائر الموقع' : 'Website visitor'}${info.ref ? ` · ${info.ref}` : ''}`
+  const parts = [info.userId ? `${isAr.value ? 'رقم المستخدم' : 'User'} ${info.userId}` : '', info.phone ? `+${info.phone}` : '', info.email || ''].filter(Boolean)
+  if (parts.length) return parts.join(' · ')
+  if (kind === 'API') return kindLabel(kind, isAr.value)
+  return `${isAr.value ? 'زائر الموقع' : 'Website visitor'}${info.ref ? ` · ${info.ref}` : ''}`
 }
+// Details the business's own system passed about the customer (API channel, signed-in website users)
+const contactAttributes = (thread) => Object.entries(thread?.contactInfo?.attributes || {}).slice(0, 20)
 const selectedChannel = ref('')
 const newMessage = ref('')
 const quickReplies = ref([])
@@ -2418,6 +2427,10 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
+.contact-attrs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.attr-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: #f1f5f9; color: #334155; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attr-chip b { font-weight: 600; color: #64748b; }
+.attr-chip.verified { background: #ecfdf5; color: #047857; }
 .web-page {
   display: inline-flex;
   align-items: center;

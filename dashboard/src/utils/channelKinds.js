@@ -4,7 +4,8 @@ const KINDS = {
   WEBCHAT: { icon: 'fas fa-globe', color: '#0891b2', ar: 'ويدجت الموقع', en: 'Website widget' },
   INSTAGRAM: { icon: 'fab fa-instagram', color: '#db2777', ar: 'انستغرام', en: 'Instagram' },
   MESSENGER: { icon: 'fab fa-facebook-messenger', color: '#2563eb', ar: 'ماسنجر', en: 'Messenger' },
-  TIKTOK: { icon: 'fab fa-tiktok', color: '#0f172a', ar: 'تيك توك', en: 'TikTok' }
+  TIKTOK: { icon: 'fab fa-tiktok', color: '#0f172a', ar: 'تيك توك', en: 'TikTok' },
+  API: { icon: 'fas fa-plug', color: '#7c3aed', ar: 'قناة API', en: 'API channel' }
 }
 
 /** The kind of a conversation's channel; old conversations without one are WhatsApp */
@@ -16,6 +17,7 @@ export function threadKind(thread) {
   if (address.startsWith('ig:')) return 'INSTAGRAM'
   if (address.startsWith('fb:')) return 'MESSENGER'
   if (address.startsWith('tt:')) return 'TIKTOK'
+  if (address.startsWith('api:')) return 'API'
   return 'META_CLOUD'
 }
 

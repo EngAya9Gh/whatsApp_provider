@@ -94,6 +94,22 @@ const PROVIDERS = {
     media: false, // images need TikTok's own upload; sent as a link for now
     metered: false,
     addressPrefix: 'tt:'
+  },
+  // API channel (modules/apichannel): the chat lives in the business's own product; its server sends the
+  // customers' messages with an API key and gets the replies as the message.sent webhook
+  API: {
+    kind: 'API',
+    liveChat: true,
+    hasPhone: false,
+    templates: false,
+    campaigns: false,
+    windowHours: null, // the business's product shows replies whenever they come
+    replyButtons: 10,
+    listRows: 10,
+    linkButton: true,
+    media: true, // the webhook carries the file's link
+    metered: false,
+    addressPrefix: 'api:'
   }
 };
 
@@ -112,6 +128,7 @@ function capabilitiesOf(channelOrProvider) {
 const isWebchat = (channel) => channel?.providerType === 'WEBCHAT';
 const isSocial = (channel) => ['MESSENGER', 'INSTAGRAM'].includes(channel?.providerType);
 const isTikTok = (channel) => channel?.providerType === 'TIKTOK';
+const isApiChannel = (channel) => channel?.providerType === 'API';
 const isWhatsAppCloud = (channel) => capabilitiesOf(channel).providerType === 'META_CLOUD';
 
 /**
@@ -144,4 +161,4 @@ function replyWindow(channel, lastInboundAt, { human = false, now = Date.now() }
   return { ok: false, hours: human && caps.humanAgentHours ? caps.humanAgentHours : caps.windowHours };
 }
 
-module.exports = { PROVIDERS, LIVE_CHAT_PROVIDERS, capabilitiesOf, isWebchat, isSocial, isTikTok, isWhatsAppCloud, phoneOf, replyWindow };
+module.exports = { PROVIDERS, LIVE_CHAT_PROVIDERS, capabilitiesOf, isWebchat, isSocial, isTikTok, isApiChannel, isWhatsAppCloud, phoneOf, replyWindow };

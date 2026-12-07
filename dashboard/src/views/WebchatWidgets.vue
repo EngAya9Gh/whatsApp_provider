@@ -157,6 +157,76 @@
               : 'Leave empty to work on any site. If you list your sites, the widget does not work elsewhere even if someone copies the code (subdomains are allowed).' }}</p>
           </section>
 
+          <!-- Signed-in users: the site says who the user is (a customer portal, an ERP) -->
+          <section class="card">
+            <h2 class="card-title"><span class="num">6</span>{{ isAr ? 'المستخدمون المسجّلون (تعريف المستخدم)' : 'Signed-in users' }}</h2>
+            <p class="text-xs text-slate-500 -mt-2 mb-3 leading-relaxed">{{ isAr
+              ? 'لموقع أو نظام فيه تسجيل دخول (بوابة عملاء، ERP، لوحة تحكم): صفحتك تخبر الويدجت من هو المستخدم. لا يُسأل عن اسمه أو رقمه، يجد نفس المحادثة من أي جهاز، ويرى فريقك رقمه في نظامك وتفاصيله في المحادثات المباشرة.'
+              : 'For a site or system with a login (customer portal, ERP, dashboard): your page tells the widget who the user is. They are not asked for a name or number, find the same conversation on any device, and your team sees their id in your system and their details in Live Chat.' }}</p>
+
+            <div v-if="!identity.enabled">
+              <button type="button" class="save" :disabled="identityBusy" @click="enableIdentity(false)"><i class="fas fa-user-check"></i>{{ isAr ? 'فعّل تعريف المستخدم' : 'Switch on signed-in users' }}</button>
+            </div>
+            <template v-else>
+              <div class="field mb-3">
+                <span>{{ isAr ? 'المفتاح السري (يبقى على خادمكم فقط، ولا يوضع في الصفحة)' : 'Identity secret (stays on your server, never in the page)' }}</span>
+                <div class="code" dir="ltr">
+                  <code>{{ identity.secret && secretShown ? identity.secret : '••••••••••••••••••••••••••••••••' }}</code>
+                  <button v-if="!secretShown" type="button" class="copy" :disabled="identityBusy" @click="loadSecret"><i class="far fa-eye"></i>{{ isAr ? 'إظهار' : 'Show' }}</button>
+                  <button v-else type="button" class="copy" @click="copy(identity.secret)"><i class="far fa-copy"></i>{{ isAr ? 'نسخ' : 'Copy' }}</button>
+                </div>
+                <div class="flex flex-wrap gap-2 mt-1">
+                  <button type="button" class="ghost" :disabled="identityBusy" @click="enableIdentity(true)"><i class="fas fa-rotate"></i>{{ isAr ? 'مفتاح جديد' : 'New secret' }}</button>
+                  <button type="button" class="danger" :disabled="identityBusy" @click="disableIdentity"><i class="fas fa-user-slash"></i>{{ isAr ? 'إيقاف تعريف المستخدم' : 'Switch off' }}</button>
+                </div>
+              </div>
+
+              <label class="row mb-4">
+                <Switch :on="form.settings.identityRequired" @toggle="form.settings.identityRequired = !form.settings.identityRequired" />
+                <span>
+                  <span class="row-title">{{ isAr ? 'للمستخدمين المسجّلين فقط' : 'Signed-in users only' }}</span>
+                  <span class="row-desc">{{ isAr ? 'لا يظهر الويدجت لمن لم يسجّل الدخول (مناسب لنظام داخلي أو بوابة عملاء). يُحفظ بزر «حفظ».' : 'The widget does not show to anyone who is not logged in (an internal system, a customer portal). Saved with "Save".' }}</span>
+                </span>
+              </label>
+
+              <div class="text-sm font-bold text-slate-700 mb-2">{{ isAr ? 'ما ترسله صفحتكم عن المستخدم' : 'What your page passes about the user' }}</div>
+              <table class="params">
+                <thead><tr><th>{{ isAr ? 'الحقل' : 'Field' }}</th><th>{{ isAr ? 'مطلوب' : 'Required' }}</th><th>{{ isAr ? 'معناه' : 'What it is' }}</th></tr></thead>
+                <tbody>
+                  <tr v-for="p in identityParams" :key="p.key"><td dir="ltr"><code>{{ p.key }}</code></td><td>{{ p.required ? (isAr ? 'نعم' : 'Yes') : (isAr ? 'لا' : 'No') }}</td><td>{{ p.text }}</td></tr>
+                </tbody>
+              </table>
+
+              <ol class="how mt-4">
+                <li>{{ isAr ? 'على خادمكم: احسبوا الـ hash لكل مستخدم من رقمه والمفتاح السري:' : 'On your server: make each user\'s hash from their id and the secret:' }}</li>
+              </ol>
+              <div class="tabs" role="tablist">
+                <button v-for="l in hashLangs" :key="l.key" type="button" role="tab" :aria-selected="hashLang === l.key" :class="{ on: hashLang === l.key }" @click="hashLang = l.key">{{ l.label }}</button>
+              </div>
+              <div class="code multi" dir="ltr">
+                <code>{{ currentHashLang.code }}</code>
+                <button type="button" class="copy" @click="copy(currentHashLang.code)"><i class="far fa-copy"></i>{{ isAr ? 'نسخ' : 'Copy' }}</button>
+              </div>
+              <ol class="how mt-4" start="2">
+                <li>{{ isAr ? 'في الصفحات التي يراها المستخدم بعد تسجيل الدخول، ضعوا هذا بدل سطر الويدجت، واملؤوا القيم من حساب المستخدم:' : 'In the pages users see after logging in, put this instead of the widget line, filled from the user\'s account:' }}</li>
+              </ol>
+              <div class="code multi" dir="ltr">
+                <code>{{ userSnippet }}</code>
+                <button type="button" class="copy" @click="copy(userSnippet)"><i class="far fa-copy"></i>{{ isAr ? 'نسخ' : 'Copy' }}</button>
+              </div>
+              <ol class="how mt-4" start="3">
+                <li>{{ isAr ? 'تطبيق صفحة واحدة (React أو Vue…) يسجّل الدخول دون تحميل الصفحة: نادوا هذا بعد الدخول والخروج:' : 'A single-page app (React, Vue…) that logs in without a reload: call this after login and logout:' }}</li>
+              </ol>
+              <div class="code multi" dir="ltr">
+                <code>{{ spaSnippet }}</code>
+                <button type="button" class="copy" @click="copy(spaSnippet)"><i class="far fa-copy"></i>{{ isAr ? 'نسخ' : 'Copy' }}</button>
+              </div>
+              <p class="note warn"><i class="fas fa-triangle-exclamation"></i>{{ isAr
+                ? 'لا تضعوا المفتاح السري في الصفحة أو في تطبيق الجوال: من يراه يستطيع انتحال أي مستخدم. الـ hash وحده يُرسل للصفحة. إذا أنشأتم مفتاحاً جديداً، يتوقف القديم فوراً فحدّثوه على خادمكم.'
+                : 'Never put the secret in the page or a mobile app: whoever sees it can pose as any user. Only the hash goes to the page. A new secret stops the old one at once: update your server.' }}</p>
+            </template>
+          </section>
+
           <section class="card flex flex-wrap items-center justify-between gap-3">
             <label class="row">
               <Switch :on="form.settings.enabled" @toggle="form.settings.enabled = !form.settings.enabled" />
@@ -273,6 +343,118 @@ const platforms = computed(() => isAr.value ? [
 ])
 const currentPlatform = computed(() => platforms.value.find(p => p.key === platform.value) || platforms.value[0])
 
+// ─── Signed-in users ───
+const identity = ref({ enabled: false, secret: null })
+const secretShown = ref(false)
+const identityBusy = ref(false)
+const hashLang = ref('node')
+
+const identityParams = computed(() => isAr.value ? [
+  { key: 'id', required: true, text: 'رقم المستخدم في نظامكم. نفس الرقم = نفس المحادثة' },
+  { key: 'hash', required: true, text: 'يُحسب على خادمكم من الرقم والمفتاح السري (الخطوة 1)' },
+  { key: 'name', required: false, text: 'اسمه كما يظهر لفريقك في المحادثات المباشرة' },
+  { key: 'email', required: false, text: 'بريده الإلكتروني' },
+  { key: 'phone', required: false, text: 'جواله مع رمز الدولة، مثل 966500000000 (يظهر للفريق ولا يُعتبر موثّقاً)' },
+  { key: 'attributes', required: false, text: 'حتى 20 معلومة إضافية لفريقك، مثل الشركة والباقة ورقم الحساب' }
+] : [
+  { key: 'id', required: true, text: 'The user\'s id in your system. The same id is the same conversation' },
+  { key: 'hash', required: true, text: 'Made on your server from the id and the secret (step 1)' },
+  { key: 'name', required: false, text: 'Their name as your team sees it in Live Chat' },
+  { key: 'email', required: false, text: 'Their email' },
+  { key: 'phone', required: false, text: 'Mobile with the country code, e.g. 966500000000 (shown, not verified)' },
+  { key: 'attributes', required: false, text: 'Up to 20 more details for your team: company, plan, account number…' }
+])
+
+const hashLangs = [
+  { key: 'node', label: 'Node.js', code: "const crypto = require('crypto');\nconst hash = crypto.createHmac('sha256', process.env.WAKEEL_WIDGET_SECRET)\n  .update(String(user.id))\n  .digest('hex');" },
+  { key: 'php', label: 'PHP / Laravel', code: "$hash = hash_hmac('sha256', (string) $user->id, env('WAKEEL_WIDGET_SECRET'));" },
+  { key: 'python', label: 'Python', code: "import hmac, hashlib, os\nhash = hmac.new(os.environ['WAKEEL_WIDGET_SECRET'].encode(), str(user.id).encode(), hashlib.sha256).hexdigest()" },
+  { key: 'csharp', label: 'C# / .NET', code: "using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(widgetSecret));\nvar hash = Convert.ToHexString(hmac.ComputeHash(Encoding.UTF8.GetBytes(user.Id.ToString()))).ToLowerInvariant();" }
+]
+const currentHashLang = computed(() => hashLangs.find(l => l.key === hashLang.value) || hashLangs[0])
+
+const userSnippet = computed(() => `<script>
+  window.WakeelChatUser = {
+    id: "USER_ID",
+    hash: "HASH_FROM_YOUR_SERVER",
+    name: "USER_NAME",
+    email: "USER_EMAIL",
+    phone: "USER_PHONE",
+    attributes: { company: "COMPANY", plan: "PLAN" }
+  };
+<\/script>
+${snippet.value}`)
+const spaSnippet = '// After login\nWakeelChat.identify({ id: user.id, hash: hashFromYourServer, name: user.name, email: user.email });\n\n// After logout\nWakeelChat.logout();'
+
+function markIdentity(enabled) {
+  const w = widgets.value.find(x => x.id === currentId.value)
+  if (w) w.identity = { enabled }
+}
+
+async function loadSecret() {
+  identityBusy.value = true
+  try {
+    const res = await axios.get(`/api/v1/webchat/widgets/${currentId.value}/identity`)
+    identity.value = { enabled: res.data.data.enabled, secret: res.data.data.secret }
+    secretShown.value = true
+  } catch (err) {
+    toast('error', errorText(err))
+  } finally {
+    identityBusy.value = false
+  }
+}
+
+async function enableIdentity(rotate) {
+  if (rotate) {
+    const ok = await Swal.fire({
+      icon: 'warning',
+      title: isAr.value ? 'مفتاح سري جديد؟' : 'A new secret?',
+      text: isAr.value ? 'يتوقف المفتاح الحالي فوراً، ولن يُعرَّف أي مستخدم حتى تضعوا الجديد على خادمكم.' : 'The current secret stops at once: no user is recognised until your server uses the new one.',
+      showCancelButton: true,
+      confirmButtonText: isAr.value ? 'مفتاح جديد' : 'New secret',
+      cancelButtonText: isAr.value ? 'إلغاء' : 'Cancel'
+    })
+    if (!ok.isConfirmed) return
+  }
+  identityBusy.value = true
+  try {
+    const res = await axios.post(`/api/v1/webchat/widgets/${currentId.value}/identity`, { rotate })
+    identity.value = { enabled: true, secret: res.data.data.secret }
+    secretShown.value = true
+    markIdentity(true)
+    toast('success', isAr.value ? 'انسخ المفتاح السري إلى خادمكم' : 'Copy the secret to your server')
+  } catch (err) {
+    toast('error', errorText(err))
+  } finally {
+    identityBusy.value = false
+  }
+}
+
+async function disableIdentity() {
+  const ok = await Swal.fire({
+    icon: 'warning',
+    title: isAr.value ? 'إيقاف تعريف المستخدم؟' : 'Switch off signed-in users?',
+    text: isAr.value ? 'يُحذف المفتاح السري، ويعود الويدجت لكل الزوار كزوار عاديين.' : 'The secret is deleted and the widget is open to every visitor as an anonymous visitor.',
+    showCancelButton: true,
+    confirmButtonText: isAr.value ? 'إيقاف' : 'Switch off',
+    cancelButtonText: isAr.value ? 'إلغاء' : 'Cancel',
+    confirmButtonColor: '#dc2626'
+  })
+  if (!ok.isConfirmed) return
+  identityBusy.value = true
+  try {
+    await axios.delete(`/api/v1/webchat/widgets/${currentId.value}/identity`)
+    identity.value = { enabled: false, secret: null }
+    secretShown.value = false
+    markIdentity(false)
+    form.value.settings.identityRequired = false
+  } catch (err) {
+    toast('error', errorText(err))
+  } finally {
+    identityBusy.value = false
+  }
+}
+
 // The tenant's WhatsApp numbers, to fill the "Continue on WhatsApp" number in one click
 const whatsappNumbers = computed(() => metaChannels.value
   .filter(c => c.providerType === 'META_CLOUD')
@@ -283,9 +465,11 @@ function select(id) {
   const widget = widgets.value.find(w => w.id === id)
   if (!widget) return
   currentId.value = id
-  form.value = { name: widget.name, settings: { ...widget.settings } }
+  form.value = { name: widget.name, settings: { identityRequired: false, ...widget.settings } }
   domainsText.value = (widget.settings.allowedDomains || []).join(', ')
   saved.value = JSON.stringify(payload())
+  identity.value = { enabled: !!widget.identity?.enabled, secret: null }
+  secretShown.value = false
 }
 
 async function load() {
@@ -422,6 +606,12 @@ onMounted(load)
 .fee-actions { display: flex; gap: 8px; }
 .code { display: flex; align-items: center; gap: 10px; background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 12px 14px; }
 .code code { flex: 1; min-width: 0; font-size: 12px; overflow-x: auto; white-space: nowrap; }
+.code.multi { align-items: flex-start; }
+.code.multi code { white-space: pre; line-height: 1.6; }
+.params { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.params th { text-align: start; color: #64748b; font-weight: 700; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; }
+.params td { padding: 6px 8px; border-bottom: 1px solid #f1f5f9; color: #334155; vertical-align: top; }
+.params code { background: #f1f5f9; border-radius: 6px; padding: 1px 6px; font-size: 12px; }
 .copy { display: inline-flex; align-items: center; gap: 6px; background: #1e293b; color: white; border: 1px solid #334155; border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer; flex-shrink: 0; }
 .ghost { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; border: 1px solid #cbd5e1; background: white; color: #334155; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; }
 .ghost:hover { border-color: #94a3b8; }

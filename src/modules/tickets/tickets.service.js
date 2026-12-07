@@ -611,6 +611,7 @@ class TicketsService {
       const data = message.toObject();
       data.id = data._id.toString();
       emit(tenantId, 'new_chat_message', data);
+      await require('../webhooks/webhook.events').messageSent(tenantId, { channel: ticket.channel, thread, chatMessage: message });
       return 'SENT';
     } catch (err) {
       logger.error(`[TicketsService] Error sending rating message: ${err.message}`);

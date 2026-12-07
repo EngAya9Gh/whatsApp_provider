@@ -23,4 +23,9 @@ router.put('/widgets/:id', requirePermission('can_manage_settings'), handle(req 
 router.delete('/widgets/:id', requirePermission('can_manage_settings'), handle(req => webchatService.deleteWidget(req.tenant.id, req.params.id)));
 router.post('/widgets/:id/renew', requirePermission('can_manage_settings'), handle(req => webchatService.renewWidget(req.tenant.id, req.params.id)));
 
+// Signed-in users: the identity secret the business's server signs its users with (shown to the settings people only)
+router.get('/widgets/:id/identity', requirePermission('can_manage_settings'), handle(req => webchatService.getIdentity(req.tenant.id, req.params.id)));
+router.post('/widgets/:id/identity', requirePermission('can_manage_settings'), handle(req => webchatService.createIdentity(req.tenant.id, req.params.id, { rotate: req.body?.rotate === true })));
+router.delete('/widgets/:id/identity', requirePermission('can_manage_settings'), handle(req => webchatService.removeIdentity(req.tenant.id, req.params.id)));
+
 module.exports = router;

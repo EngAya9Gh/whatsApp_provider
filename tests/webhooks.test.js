@@ -1,4 +1,5 @@
-// Signed public webhooks (src/modules/webhooks): message.received from every channel, message.status,
+// Signed public webhooks (src/modules/webhooks): message.received from every channel (an API channel too),
+// message.sent (the team's replies on any channel), message.status,
 // conversation.opened / assigned / unassigned / closed / reopened / rated / summarized from every path, the signature, deliveries with retries and the log, an
 // endpoint disabled after a long run of failures, endpoint management, and the URL safety checks.
 // Needs MongoDB (TEST_MONGO_URL). Prisma, Meta and the queue are in-memory stand-ins; deliveries go to a
@@ -24,6 +25,7 @@ const db = {
     { id: 'web1', tenantId: T, providerType: 'WEBCHAT', name: 'Website', status: 'CONNECTED', settings: {} },
     { id: 'ig1', tenantId: T, providerType: 'INSTAGRAM', name: 'shop.sa', status: 'CONNECTED' },
     { id: 'tt1', tenantId: T, providerType: 'TIKTOK', name: 'shop_tt', status: 'CONNECTED' },
+    { id: 'api1', tenantId: T, providerType: 'API', name: 'App', status: 'CONNECTED', settings: { enabled: true } },
     { id: 'qr1', tenantId: T, providerType: 'BAILEYS', phoneNumber: '966522222222', name: '', status: 'CONNECTED', createdAt: new Date(1) },
     { id: 'route1', tenantId: T, providerType: 'META_CLOUD', phoneNumber: '966533333333', name: 'Routed', status: 'CONNECTED' },
     { id: 'team1', tenantId: T, providerType: 'META_CLOUD', phoneNumber: '966544444444', name: 'Team only', status: 'CONNECTED' }
@@ -205,7 +207,7 @@ test('message.received from WhatsApp (Meta): one envelope, the conversation, tic
   assert.strictEqual(evt.data.thread_id, String(thread._id));
   assert.strictEqual(evt.data.ticket_id, ticketOfThread(thread._id).id);
   assert.deepStrictEqual(evt.data.channel, { id: 'ch1', type: 'whatsapp', name: 'Sales' });
-  assert.deepStrictEqual(evt.data.contact, { address: '966500000001', phone: '966500000001', name: 'Sara' });
+  assert.deepStrictEqual(evt.data.contact, { address: '966500000001', phone: '966500000001', name: 'Sara', user_id: null });
   assert.strictEqual(evt.data.message.type, 'text');
   assert.strictEqual(evt.data.message.text, 'متى يصل طلبي؟');
   assert.match(evt.data.message.external_id, /^wamid\./);
@@ -247,17 +249,60 @@ test('message.received from the website widget, Instagram and TikTok: same envel
   await chatService.receiveMessage(T, 'web1', { address: 'web:visitor1', name: 'Visitor', phone: null, info: { phone: '966500000003', email: 'v@x.sa' } }, { id: 'webmsg-1', type: 'TEXT', content: 'hello from the site' });
   let evt = await lastEvent(all.id, 'message.received');
   assert.deepStrictEqual(evt.data.channel, { id: 'web1', type: 'webchat', name: 'Website' });
-  assert.deepStrictEqual(evt.data.contact, { address: 'web:visitor1', phone: '966500000003', name: 'Visitor' }, 'the phone the visitor left');
+  assert.deepStrictEqual(evt.data.contact, { address: 'web:visitor1', phone: '966500000003', name: 'Visitor', user_id: null }, 'the phone the visitor left');
 
   await chatService.receiveMessage(T, 'ig1', { address: 'ig:178414', name: 'insta_user', phone: null }, { id: 'igmid.1', type: 'TEXT', content: 'price?' });
   evt = await lastEvent(all.id, 'message.received');
   assert.deepStrictEqual(evt.data.channel, { id: 'ig1', type: 'instagram', name: 'shop.sa' });
-  assert.deepStrictEqual(evt.data.contact, { address: 'ig:178414', phone: null, name: 'insta_user' });
+  assert.deepStrictEqual(evt.data.contact, { address: 'ig:178414', phone: null, name: 'insta_user', user_id: null });
   assert.strictEqual(evt.data.message.external_id, 'igmid.1');
 
   await chatService.receiveMessage(T, 'tt1', { address: 'tt:conv9', name: 'tiktoker', phone: null }, { id: 'tt.1', type: 'TEXT', content: 'hi' });
   evt = await lastEvent(all.id, 'message.received');
   assert.strictEqual(evt.data.channel.type, 'tiktok');
+});
+
+test('an API channel: the customer\'s message, and the team\'s replies as message.sent, with the customer\'s id in your system', { skip }, async () => {
+  const apiChannels = require(fromRoot('src/modules/apichannel/apichannel.service'));
+  const res = await apiChannels.receive(T, 'api1', { user: { id: 'cust-9', name: 'Huda', attributes: { plan: 'Pro' } }, text: 'invoice?', message_id: 'm-1' });
+  let evt = await lastEvent(all.id, 'message.received');
+  assert.deepStrictEqual(evt.data.channel, { id: 'api1', type: 'api', name: 'App' });
+  assert.deepStrictEqual(evt.data.contact, { address: 'api:cust-9', phone: null, name: 'Huda', user_id: 'cust-9' });
+  assert.strictEqual(evt.data.message.external_id, 'apiin.api1.m-1');
+  assert.strictEqual(evt.data.thread_id, res.thread_id);
+
+  // A person replies in Live Chat: nothing goes to a platform, the business's server gets message.sent
+  await chatService.sendMessage(T, res.thread_id, { content: 'We are checking it', type: 'text', senderId: 'A' });
+  evt = await lastEvent(all.id, 'message.sent');
+  assert.deepStrictEqual(evt.data.channel, { id: 'api1', type: 'api', name: 'App' });
+  assert.deepStrictEqual(evt.data.contact, { address: 'api:cust-9', phone: null, name: 'Huda', user_id: 'cust-9' });
+  assert.match(evt.data.message.external_id, /^api\.[0-9a-f]{16}$/);
+  assert.deepStrictEqual([evt.data.message.type, evt.data.message.text, evt.data.message.sent_by, evt.data.message.agent], ['text', 'We are checking it', 'agent', { id: 'A', name: 'Ahmed' }]);
+  assert.strictEqual(evt.data.thread_id, res.thread_id);
+  assert.ok(evt.data.ticket_id, 'the conversation\'s ticket');
+
+  // A flow question: buttons for the product to show; the answer comes back with interactive_id
+  await chatService.sendInteractiveMessage(T, res.thread_id, { body: 'Which invoice?', options: [{ id: 'F:q:1', title: 'November' }, { id: 'F:q:2', title: 'October' }], source: 'FLOW' });
+  evt = await lastEvent(all.id, 'message.sent');
+  assert.deepStrictEqual([evt.data.message.type, evt.data.message.text, evt.data.message.sent_by, evt.data.message.agent], ['interactive', 'Which invoice?', 'bot', null]);
+  assert.deepStrictEqual(evt.data.message.options, [{ id: 'F:q:1', title: 'November' }, { id: 'F:q:2', title: 'October' }]);
+
+  // A team note goes to nobody; an endpoint that takes only message.received gets no replies
+  const before = (await eventsOf(all.id, 'message.sent')).length;
+  await chatService.sendMessage(T, res.thread_id, { content: 'internal', type: 'text', isInternal: true, senderId: 'A' });
+  assert.strictEqual((await eventsOf(all.id, 'message.sent')).length, before);
+  assert.strictEqual((await eventsOf(onlyMessages.id, 'message.sent')).length, 0);
+});
+
+test('message.sent from any channel: a WhatsApp reply too', { skip }, async () => {
+  await meta('966500000090', 'hello');
+  const thread = await ChatThread.findOne({ tenantId: T, channelId: 'ch1', contactPhone: '966500000090' }).lean();
+  await chatService.sendMessage(T, String(thread._id), { content: 'أهلاً', type: 'text' });
+  const evt = await lastEvent(all.id, 'message.sent');
+  assert.deepStrictEqual(evt.data.channel, { id: 'ch1', type: 'whatsapp', name: 'Sales' });
+  assert.deepStrictEqual(evt.data.contact, { address: '966500000090', phone: '966500000090', name: 'Sara', user_id: null });
+  assert.deepStrictEqual([evt.data.message.text, evt.data.message.sent_by, evt.data.message.agent], ['أهلاً', 'agent', null]);
+  assert.match(evt.data.message.external_id, /^w\d+/);
 });
 
 test('message.received from a WhatsApp QR number: no conversation id, groups / own / reactions left out', { skip }, async () => {
@@ -268,7 +313,7 @@ test('message.received from a WhatsApp QR number: no conversation id, groups / o
   assert.strictEqual(evt.data.thread_id, null);
   assert.strictEqual(evt.data.ticket_id, null);
   assert.deepStrictEqual(evt.data.channel, { id: 'qr1', type: 'whatsapp_qr', name: '966522222222' });
-  assert.deepStrictEqual(evt.data.contact, { address: '966500000004', phone: '966500000004', name: 'Khaled' });
+  assert.deepStrictEqual(evt.data.contact, { address: '966500000004', phone: '966500000004', name: 'Khaled', user_id: null });
   assert.strictEqual(evt.data.message.text, 'مرحبا من الباركود');
   assert.strictEqual(evt.data.message.timestamp, new Date(1764320000 * 1000).toISOString());
   // A number hidden behind a @lid id: the real number comes from remoteJidAlt
@@ -372,7 +417,7 @@ test('conversation.opened: who opened it, and it comes before the routing\'s "as
   const opened = await lastEvent(all.id, 'conversation.opened');
   assert.deepStrictEqual([opened.data.thread_id, opened.data.ticket.id, opened.data.ticket.status, opened.data.opened_by],
     [String(thread._id), ticketOfThread(thread._id).id, 'open', 'customer']);
-  assert.deepStrictEqual(opened.data.contact, { address: '966500000050', phone: '966500000050', name: 'Maha' });
+  assert.deepStrictEqual(opened.data.contact, { address: '966500000050', phone: '966500000050', name: 'Maha', user_id: null });
   const order = queued.map(j => j.name);
   assert.ok(order.indexOf('conversation.opened') >= 0 && order.indexOf('conversation.opened') < order.indexOf('conversation.assigned'), order.join(', '));
 
@@ -431,7 +476,7 @@ test('message.status: a Live Chat message, a message sent outside Live Chat, a f
     thread_id: String(thread._id),
     ticket_id: ticketOfThread(thread._id).id,
     channel: { id: 'ch1', type: 'whatsapp', name: 'Sales' },
-    contact: { address: '966500000070', phone: '966500000070', name: 'Sara' },
+    contact: { address: '966500000070', phone: '966500000070', name: 'Sara', user_id: null },
     message: { id: String(sent._id), external_id: 'wamid.status1', status: 'read', error: null, timestamp: new Date(1764495065000).toISOString() }
   });
 

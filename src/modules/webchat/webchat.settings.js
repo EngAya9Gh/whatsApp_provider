@@ -11,7 +11,11 @@ const DEFAULTS = {
   askName: true, // ask the visitor's name before the first message
   askPhone: 'OPTIONAL', // OFF | OPTIONAL | REQUIRED
   whatsappNumber: '', // "Continue on WhatsApp" button (digits with country code), empty = no button
-  allowedDomains: [] // sites the widget may run on, empty = any site
+  allowedDomains: [], // sites the widget may run on, empty = any site
+  // Signed-in users (channels/contact.identity): the page passes who the user is, signed with the widget's
+  // identity secret (identitySecret, sealed: never sent to the dashboard or the page). true = only signed-in
+  // users see the widget (a customer portal, an ERP)
+  identityRequired: false
 };
 
 const ASK_PHONE = ['OFF', 'OPTIONAL', 'REQUIRED'];
@@ -56,6 +60,10 @@ function normalizeSettings(input = {}, current = {}) {
     whatsappNumber: '',
     allowedDomains: []
   };
+  // The identity secret is only ever set by the server (webchat.service), never from a request: kept from the
+  // stored settings. Without one, "signed-in users only" cannot be on.
+  if (typeof current?.identitySecret === 'string' && current.identitySecret) settings.identitySecret = current.identitySecret;
+  settings.identityRequired = !!settings.identitySecret && merged.identityRequired === true;
 
   if (!settings.title) errors.push('Write the widget title');
   if (settings.title.length > 60) errors.push('The title must be at most 60 characters');

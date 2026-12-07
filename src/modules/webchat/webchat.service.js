@@ -1,6 +1,12 @@
 // Website chat widget: a WEBCHAT channel per widget. Visitors chat from the tenant's website; their
 // conversation is an ordinary Live Chat conversation (address `web:<visitor id>`) with tickets, teams,
 // hours, flows and the AI agent. The widget reads the conversation through the public API (polling).
+//
+// Signed-in users: a site where people log in (a customer portal, an ERP) passes who the user is
+// (window.WakeelChatUser: id, name, email, phone, attributes) with a hash made on its server from the
+// widget's identity secret (channels/contact.identity). Their visitor id then comes from their user id, so
+// they find the same conversation on every device, and they get a different kind of token: a page with no
+// signed-in user (after a logout) can never open a user's conversation.
 const crypto = require('crypto');
 const prisma = require('../../config/prisma');
 const ChatThread = require('../../models/mongo/ChatThread');
@@ -8,6 +14,8 @@ const ChatMessage = require('../../models/mongo/ChatMessage');
 const socketService = require('../../services/socket.service');
 const chatWake = require('../../services/chatWake');
 const logger = require('../../utils/logger');
+const secretBox = require('../../utils/secretBox');
+const contactIdentity = require('../channels/contact.identity');
 const { DEFAULTS, normalizeSettings, originAllowed, normalizePhone, hostOf } = require('./webchat.settings');
 
 const PROVIDER = 'WEBCHAT';
@@ -23,18 +31,38 @@ const addressOf = (visitorId) => `web:${visitorId}`;
 const refOf = (visitorId) => `W-${String(visitorId).slice(0, 6).toUpperCase()}`;
 const secret = () => process.env.JWT_SECRET || 'webchat';
 const sign = (channelId, visitorId) => crypto.createHmac('sha256', secret()).update(`webchat:${channelId}:${visitorId}`).digest('base64url');
+/** A signed-in user's token: another kind, so it is never accepted where an anonymous visitor's is */
+const signUser = (channelId, visitorId) => crypto.createHmac('sha256', secret()).update(`webchat-user:${channelId}:${visitorId}`).digest('base64url');
+/** A signed-in user's visitor id: the same on every device and browser */
+const userVisitorId = (channelId, userId) => crypto.createHmac('sha256', secret()).update(`webchat-user-id:${channelId}:${userId}`).digest('hex').slice(0, 24);
+
+const sameText = (a, b) => {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
 
 /** Our own dashboard may always show the widget (preview page), whatever the allowed websites are */
 const ownHosts = () => [process.env.APP_URL, process.env.FRONTEND_URL].map(hostOf).filter(Boolean);
 
 /** price: monthly fee from the wallet (null = free); state: ACTIVE | UNPAID (stopped) | null */
-const widgetView = (channel, price = null) => ({
-  id: channel.id,
-  name: channel.name || '',
-  createdAt: channel.createdAt,
-  settings: normalizeSettings({}, channel.settings || {}).settings,
-  billing: { price, paidUntil: price ? channel.paidUntil || null : null, state: price ? channel.billingState || null : null }
-});
+function widgetView(channel, price = null) {
+  // The identity secret never leaves the server in the widget's settings: only whether there is one
+  const { identitySecret, ...settings } = normalizeSettings({}, channel.settings || {}).settings;
+  return {
+    id: channel.id,
+    name: channel.name || '',
+    createdAt: channel.createdAt,
+    settings,
+    identity: { enabled: !!identitySecret },
+    billing: { price, paidUntil: price ? channel.paidUntil || null : null, state: price ? channel.billingState || null : null }
+  };
+}
+
+const openSecret = (box) => {
+  if (!box) return null;
+  try { return secretBox.open(box); } catch (e) { return null; }
+};
 
 class WebchatService {
   constructor() {
@@ -114,6 +142,45 @@ class WebchatService {
     return { deleted: true };
   }
 
+  // ─── Signed-in users: the widget's identity secret ──────────────────
+
+  async _widgetRow(tenantId, id) {
+    const channel = await prisma.whatsAppChannel.findFirst({ where: { id, tenantId, providerType: PROVIDER }, select: WIDGET_FIELDS });
+    if (!channel) throw httpError(404, 'Widget not found');
+    return channel;
+  }
+
+  /** The identity secret, to make the users' hashes on the business's server (null when signed-in users are off) */
+  async getIdentity(tenantId, id) {
+    const channel = await this._widgetRow(tenantId, id);
+    const secretText = openSecret(channel.settings?.identitySecret);
+    return { enabled: !!secretText, secret: secretText, required: !!(secretText && channel.settings?.identityRequired) };
+  }
+
+  /**
+   * Switches signed-in users on (a new secret), or gives a new secret (rotate): the hashes made with the old one
+   * stop working at once, so the business's server must use the new one.
+   */
+  async createIdentity(tenantId, id, { rotate = false } = {}) {
+    const channel = await this._widgetRow(tenantId, id);
+    const current = openSecret(channel.settings?.identitySecret);
+    if (current && !rotate) return { enabled: true, secret: current, required: !!channel.settings?.identityRequired };
+    const secretText = crypto.randomBytes(32).toString('hex');
+    const settings = { ...normalizeSettings({}, channel.settings || {}).settings, identitySecret: secretBox.seal(secretText) };
+    await prisma.whatsAppChannel.update({ where: { id }, data: { settings } });
+    this.cache.delete(id);
+    return { enabled: true, secret: secretText, required: !!settings.identityRequired };
+  }
+
+  /** Signed-in users off: the secret is deleted, and the widget is open to every visitor again */
+  async removeIdentity(tenantId, id) {
+    const channel = await this._widgetRow(tenantId, id);
+    const { identitySecret, ...settings } = normalizeSettings({}, channel.settings || {}).settings;
+    await prisma.whatsAppChannel.update({ where: { id }, data: { settings: { ...settings, identityRequired: false } } });
+    this.cache.delete(id);
+    return { enabled: false, secret: null, required: false };
+  }
+
   // ─── Public widget API ──────────────────────────────────────────────
 
   /** The widget's channel, cached briefly: the widget asks every few seconds */
@@ -141,11 +208,33 @@ class WebchatService {
     return channel;
   }
 
+  /** Is the token this visitor's? (an anonymous visitor's or a signed-in user's) */
   verifyVisitor(channelId, visitorId, token) {
-    if (!/^[0-9a-f]{24}$/.test(String(visitorId || '')) || typeof token !== 'string') return false;
-    const expected = Buffer.from(sign(channelId, visitorId));
-    const given = Buffer.from(token);
-    return expected.length === given.length && crypto.timingSafeEqual(expected, given);
+    return !!this.visitorKind(channelId, visitorId, token);
+  }
+
+  /** 'visitor' (anonymous), 'user' (signed in by the business's site) or null for a token that is not valid */
+  visitorKind(channelId, visitorId, token) {
+    if (!/^[0-9a-f]{24}$/.test(String(visitorId || '')) || typeof token !== 'string') return null;
+    if (sameText(sign(channelId, visitorId), token)) return 'visitor';
+    if (sameText(signUser(channelId, visitorId), token)) return 'user';
+    return null;
+  }
+
+  /**
+   * The signed-in user the page passed (window.WakeelChatUser), checked against the widget's identity secret;
+   * null when the page passed none. A wrong id or hash is an error, so the developer sees it in the browser.
+   */
+  _signedUser(channel, user) {
+    if (user == null) return null;
+    const secretText = openSecret(channel.settings.identitySecret);
+    if (!secretText) throw httpError(400, 'Signed-in users are off for this widget: switch them on in the dashboard (Website widget → Signed-in users)', 'IDENTITY_OFF');
+    const { identity, errors } = contactIdentity.normalizeIdentity(user, { strict: false });
+    if (!identity) throw httpError(400, errors.join(' · '), 'BAD_USER');
+    if (!contactIdentity.hashMatches(secretText, identity.userId, user.hash)) {
+      throw httpError(401, 'The user hash does not match: make it on your server, HMAC-SHA256 of the user id with this widget\'s identity secret', 'BAD_USER_HASH');
+    }
+    return identity;
   }
 
   async publicConfig(channelId, origin) {
@@ -165,14 +254,27 @@ class WebchatService {
       askName: s.askName,
       askPhone: s.askPhone,
       whatsapp: !!s.whatsappNumber,
+      // Signed-in users: identityRequired = the widget shows only to them (nothing for anonymous visitors)
+      identity: !!s.identitySecret,
+      identityRequired: !!s.identityRequired,
       online
     };
   }
 
-  /** The visitor's identity: kept when its token is valid, a new one otherwise */
-  async startSession(channelId, origin, { visitorId, token } = {}) {
-    await this._usable(channelId, origin);
-    if (this.verifyVisitor(channelId, visitorId, token)) return { visitorId, token, ref: refOf(visitorId) };
+  /**
+   * The visitor's identity. With a signed-in user (body.user): the user's own visitor id and a user token.
+   * Without: an anonymous visitor's, kept when its token is valid, a new one otherwise (a user's token is
+   * not kept here: after a logout the page starts a new anonymous chat).
+   */
+  async startSession(channelId, origin, { visitorId, token, user } = {}) {
+    const channel = await this._usable(channelId, origin);
+    const signedIn = this._signedUser(channel, user);
+    if (signedIn) {
+      const id = userVisitorId(channel.id, signedIn.userId);
+      return { visitorId: id, token: signUser(channel.id, id), ref: refOf(id), user: { id: signedIn.userId } };
+    }
+    if (channel.settings.identityRequired) throw httpError(403, 'This chat is for signed-in users only', 'IDENTITY_REQUIRED');
+    if (this.visitorKind(channelId, visitorId, token) === 'visitor') return { visitorId, token, ref: refOf(visitorId) };
     const fresh = crypto.randomBytes(12).toString('hex');
     return { visitorId: fresh, token: sign(channelId, fresh), ref: refOf(fresh) };
   }
@@ -222,9 +324,13 @@ class WebchatService {
     return { messages: rows.reverse().map(toVisitor) };
   }
 
-  /** A visitor's message → Live Chat (the same path as a WhatsApp message) */
+  /**
+   * A visitor's message → Live Chat (the same path as a WhatsApp message). A signed-in user's message carries
+   * the user again (body.user), checked each time: their name and details come from the business's site.
+   */
   async visitorSend(channelId, origin, { visitorId, token }, body = {}) {
-    if (!this.verifyVisitor(channelId, visitorId, token)) throw httpError(401, 'Unknown visitor');
+    const kind = this.visitorKind(channelId, visitorId, token);
+    if (!kind) throw httpError(401, 'Unknown visitor');
     const channel = await this._usable(channelId, origin);
     const s = channel.settings;
 
@@ -232,20 +338,35 @@ class WebchatService {
     if (!text) throw httpError(400, 'Write a message');
     if (text.length > MAX_TEXT) throw httpError(400, `The message must be at most ${MAX_TEXT} characters`);
 
-    const name = String(body.name || '').trim().slice(0, 80) || null;
-    const phone = body.phone ? normalizePhone(body.phone) : null;
-    if (body.phone && !phone) throw httpError(400, 'Write the phone number with the country code', 'BAD_PHONE');
-    const thread = await this._visitorThread(channel, visitorId);
-    if (!thread && s.askPhone === 'REQUIRED' && !phone) throw httpError(400, 'Write your phone number', 'PHONE_REQUIRED');
+    // A user's token goes with that user only; a user on an anonymous token (they just signed in) starts a
+    // session of their own first (401 → the widget asks for one)
+    const signedIn = kind === 'user' || body.user != null ? this._signedUser(channel, body.user) : null;
+    if (kind === 'user' && (!signedIn || userVisitorId(channel.id, signedIn.userId) !== visitorId)) throw httpError(401, 'Unknown visitor');
+    if (kind === 'visitor' && signedIn) throw httpError(401, 'Unknown visitor');
+    if (!signedIn && s.identityRequired) throw httpError(403, 'This chat is for signed-in users only', 'IDENTITY_REQUIRED');
 
-    const email = String(body.email || '').trim().slice(0, 120);
-    const info = {
-      phone,
-      email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null,
-      pageUrl: String(body.pageUrl || '').slice(0, 500) || null,
-      pageTitle: String(body.pageTitle || '').slice(0, 200) || null,
-      ref: refOf(visitorId)
-    };
+    const pageUrl = String(body.pageUrl || '').slice(0, 500) || null;
+    const pageTitle = String(body.pageTitle || '').slice(0, 200) || null;
+    let name;
+    let info;
+    if (signedIn) {
+      name = signedIn.name || signedIn.email || `${s.language === 'en' ? 'User' : 'مستخدم'} ${signedIn.userId}`;
+      info = { ...contactIdentity.identityInfo(signedIn), pageUrl, pageTitle, ref: refOf(visitorId) };
+    } else {
+      name = String(body.name || '').trim().slice(0, 80) || null;
+      const phone = body.phone ? normalizePhone(body.phone) : null;
+      if (body.phone && !phone) throw httpError(400, 'Write the phone number with the country code', 'BAD_PHONE');
+      const thread = await this._visitorThread(channel, visitorId);
+      if (!thread && s.askPhone === 'REQUIRED' && !phone) throw httpError(400, 'Write your phone number', 'PHONE_REQUIRED');
+      const email = String(body.email || '').trim().slice(0, 120);
+      info = {
+        phone,
+        email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null,
+        pageUrl,
+        pageTitle,
+        ref: refOf(visitorId)
+      };
+    }
     const interactiveId = typeof body.interactiveId === 'string' ? body.interactiveId.slice(0, 200) : null;
 
     const chatService = require('../chat/chat.service');

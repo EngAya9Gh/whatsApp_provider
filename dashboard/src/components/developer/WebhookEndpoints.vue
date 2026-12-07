@@ -177,6 +177,7 @@ const isAr = computed(() => locale.value === 'ar')
 
 const EVENTS = [
   { type: 'message.received', ar: 'رسالة جديدة من عميل (كل القنوات)', en: 'A customer sent a message (every channel)' },
+  { type: 'message.sent', ar: 'رسالة خرجت للعميل من المحادثات المباشرة: رد موظف أو سير أو رد آلي (كل القنوات، وبها تصل ردود قناة API)', en: 'A message went to the customer from Live Chat: a person, a flow or an automatic reply (every channel; API channel replies come this way)' },
   { type: 'message.status', ar: 'حالة رسالة مرسلة: وصلت، قُرئت، فشلت (واتساب Meta، وتشمل الحملات: كثيرة)', en: 'A sent message was delivered, read or failed (WhatsApp Meta, campaigns included: many)' },
   { type: 'conversation.opened', ar: 'فُتحت تذكرة على المحادثة', en: 'A ticket was opened on the conversation' },
   { type: 'conversation.assigned', ar: 'أُسندت المحادثة لموظف أو فريق (تدخّل بشري)', en: 'A person or team has the conversation (human took over)' },

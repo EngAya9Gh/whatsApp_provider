@@ -8,17 +8,20 @@
 //   Instagram / Messenger → the Messenger Platform Send API. opts.humanAgent sends a person's reply after
 //                    the 24h window with Meta's Human Agent tag (channel.kinds replyWindow decides).
 //   TikTok → TikTok's Business Messaging API.
+//   API channel → nothing to send either: the business's server gets the reply as the message.sent webhook
+//                    (chat.service publishes it once the message is saved).
 const crypto = require('crypto');
 const metaService = require('../meta/meta.service');
-const { isWebchat, isSocial, isTikTok, isWhatsAppCloud } = require('./channel.kinds');
+const { isWebchat, isSocial, isTikTok, isApiChannel, isWhatsAppCloud } = require('./channel.kinds');
 
-const kept = () => ({ messages: [{ id: `web.${crypto.randomBytes(8).toString('hex')}` }] });
+const kept = (prefix = 'web') => ({ messages: [{ id: `${prefix}.${crypto.randomBytes(8).toString('hex')}` }] });
 const social = () => require('../social/social.sender');
 const tiktok = () => require('../tiktok/tiktok.sender');
 
 /** Calls the channel's sender; only Instagram / Messenger take the extra options */
 function route(channel, name, args, opts) {
   if (isWebchat(channel)) return kept();
+  if (isApiChannel(channel)) return kept('api');
   if (isSocial(channel)) return social()[name](channel, ...args, opts || {});
   if (isTikTok(channel)) return tiktok()[name](channel, ...args);
   return metaService[name](channel, ...args);

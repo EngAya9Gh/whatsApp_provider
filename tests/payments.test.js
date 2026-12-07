@@ -135,7 +135,7 @@ const published = [];
 const noEvent = async () => null;
 inject(fromRoot('src/modules/webhooks/webhook.events'), {
   paymentChanged: async (tenantId, link) => { published.push({ tenantId, status: link.status, reference: link.reference, id: String(link._id) }); },
-  messageReceived: noEvent, conversationAssigned: noEvent, conversationUnassigned: noEvent, conversationClosed: noEvent, conversationReopened: noEvent
+  messageReceived: noEvent, messageSent: noEvent, conversationAssigned: noEvent, conversationUnassigned: noEvent, conversationClosed: noEvent, conversationReopened: noEvent
 });
 
 // ── The gateways: what they were asked, and what they answer ──

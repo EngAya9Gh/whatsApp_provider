@@ -64,6 +64,7 @@ const copying = ref(false)
 
 const channelIcon = (channel) => ({
   WEBCHAT: 'fas fa-globe text-cyan-600',
+  API: 'fas fa-plug text-violet-600',
   INSTAGRAM: 'fab fa-instagram text-pink-600',
   MESSENGER: 'fab fa-facebook-messenger text-blue-600'
 })[channel.providerType] || 'fab fa-whatsapp text-emerald-600'

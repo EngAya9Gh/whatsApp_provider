@@ -12,12 +12,16 @@
         <button type="button" @click="tab = 'signed'" class="flex-1 py-4 px-6 text-center font-bold border-0 border-b-2 cursor-pointer transition-colors" :class="tab === 'signed' ? 'text-[#FF6600] border-[#FF6600] bg-white' : 'text-slate-500 border-transparent bg-transparent'">
           {{ isAr ? 'Webhooks موقّعة (كل القنوات)' : 'Signed webhooks (all channels)' }}
         </button>
+        <button type="button" @click="tab = 'api'" class="flex-1 py-4 px-6 text-center font-bold border-0 border-b-2 cursor-pointer transition-colors" :class="tab === 'api' ? 'text-[#FF6600] border-[#FF6600] bg-white' : 'text-slate-500 border-transparent bg-transparent'">
+          {{ isAr ? 'قنوات API (شاشة محادثة خاصة بكم)' : 'API channels (your own chat screen)' }}
+        </button>
         <button type="button" @click="tab = 'crm'" class="flex-1 py-4 px-6 text-center font-bold border-0 border-b-2 cursor-pointer transition-colors" :class="tab === 'crm' ? 'text-[#FF6600] border-[#FF6600] bg-white' : 'text-slate-500 border-transparent bg-transparent'">
           {{ isAr ? 'ويب هوك الـ CRM (الصيغة القديمة)' : 'CRM webhook (older format)' }}
         </button>
       </div>
 
       <WebhookEndpoints v-if="tab === 'signed'" />
+      <ApiChannels v-else-if="tab === 'api'" @open-webhooks="tab = 'signed'" />
 
       <form v-else @submit.prevent="saveSettings" class="p-6 space-y-8">
         
@@ -148,12 +152,13 @@ import { useI18n } from 'vue-i18n'
 import axios from 'axios'
 import { useRoute } from 'vue-router'
 import WebhookEndpoints from '../components/developer/WebhookEndpoints.vue'
+import ApiChannels from '../components/developer/ApiChannels.vue'
 
 const { locale } = useI18n()
 const isAr = computed(() => locale.value === 'ar')
 const route = useRoute()
-// Signed webhooks first; the older CRM webhook keeps its own tab (?tab=crm)
-const tab = ref(route.query.tab === 'crm' ? 'crm' : 'signed')
+// Signed webhooks first; API channels (?tab=api); the older CRM webhook keeps its own tab (?tab=crm)
+const tab = ref(['crm', 'api'].includes(route.query.tab) ? route.query.tab : 'signed')
 
 const loading = ref(false)
 const saved = ref(false)

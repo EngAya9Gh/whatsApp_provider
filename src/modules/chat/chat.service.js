@@ -484,6 +484,8 @@ class ChatService {
       msgData.id = msgData._id.toString();
       
       socketService.emitToTenant(tenantId, 'new_chat_message', msgData);
+      // Signed webhooks: message.sent (never a team note); an API channel's product gets its replies this way
+      await require('../webhooks/webhook.events').messageSent(tenantId, { channel, thread, chatMessage: message });
       
       return msgData;
     } catch (error) {
@@ -754,6 +756,7 @@ class ChatService {
     const msgData = message.toObject();
     msgData.id = msgData._id.toString();
     socketService.emitToTenant(tenantId, 'new_chat_message', msgData);
+    await require('../webhooks/webhook.events').messageSent(tenantId, { channel, thread, chatMessage: message });
     if (status === 'FAILED') throw { status: 400, message: `Meta rejected the link button: ${failure.details || failure.message}`, metaCode: failure.code, metaSubcode: failure.subcode };
     return msgData;
   }
@@ -805,6 +808,7 @@ class ChatService {
     const msgData = message.toObject();
     msgData.id = msgData._id.toString();
     socketService.emitToTenant(tenantId, 'new_chat_message', msgData);
+    await require('../webhooks/webhook.events').messageSent(tenantId, { channel, thread, chatMessage: message });
     if (status === 'FAILED') throw { status: 400, message: `Meta rejected the interactive message: ${failure.details || failure.message}`, metaCode: failure.code, metaSubcode: failure.subcode };
     return msgData;
   }
@@ -882,6 +886,7 @@ class ChatService {
     const msgData = message.toObject();
     msgData.id = msgData._id.toString();
     socketService.emitToTenant(tenantId, 'new_chat_message', msgData);
+    await require('../webhooks/webhook.events').messageSent(tenantId, { channel, thread, chatMessage: message });
 
     if (status === 'FAILED') throw { status: 400, message: `Meta rejected the template: ${failure.details || failure.message}`, metaCode: failure.code, metaSubcode: failure.subcode };
     return msgData;

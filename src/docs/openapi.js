@@ -143,15 +143,73 @@ Success answers are JSON with \`"success": true\`. Failures carry an HTTP status
 | 404 | Not found |
 | 429 | Rate limit: 30 messages per minute to one recipient; 3 OTPs per 15 minutes to one phone. Headers X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After say when to retry |
 
+## Customers from your own system
+Two ways to put Wakeel's inbox behind a product of your own (a customer portal, an ERP, a mobile app). Both
+take who the customer is in your system, and your team sees it in Live Chat:
+
+| Field | Required | What it is |
+|---|---|---|
+| \`id\` | yes | The customer's id in your system, 1 to 128 characters. The same id is the same conversation |
+| \`name\` | no | The conversation's name in Live Chat, up to 80 characters |
+| \`email\` | no | Their email |
+| \`phone\` | no | Mobile number with the country code, e.g. \`966500000000\` (shown to the team, not verified) |
+| \`attributes\` | no | Up to 20 more details for the team, e.g. \`{"company": "Al Ufuq", "plan": "Pro"}\`: keys up to 40 letters, digits, spaces, _ or -; values text, numbers or true/false, up to 200 characters |
+| \`hash\` | website widget only | HMAC-SHA256 of \`id\` with the widget's identity secret, in hex, made on your server |
+
+The webhooks give these customers' id back as \`data.contact.user_id\`.
+
+**API channel: your own chat screen.** Create the channel on **Developer Tools → API channels**. Your server
+sends each customer message to \`POST /api/v1/api-channels/{id}/messages\` (tag **API channel**) with \`user\` and
+\`text\` (or \`media\`). The team answers in Live Chat, with tickets, teams, flows and the AI agent. Each reply
+comes to your server as the signed webhook \`message.sent\` (\`data.contact.user_id\` says to whom), and the
+conversation can be read at any time with \`GET /api/v1/api-channels/{id}/messages?user_id=…\`. Nothing is
+installed in your product.
+
+**Website widget for signed-in users.** On **Website widget → Signed-in users**, switch them on and keep the
+widget's identity secret on your server. In the pages your users see after they log in, before the widget's
+line (copy it from the dashboard):
+
+\`\`\`html
+<script>
+  window.WakeelChatUser = {
+    id: "12345", hash: "<made on your server>",
+    name: "Sara Ahmed", email: "sara@example.com", phone: "966500000000",
+    attributes: { company: "Al Ufuq", plan: "Pro" }
+  };
+</script>
+<script src="https://<wakeel server>/api/v1/webchat/widget.js" data-id="<widget id>" async></script>
+\`\`\`
+
+The user skips the name and phone form, finds the same conversation on every device, and the team sees who
+they are. A single-page app calls \`WakeelChat.identify({ ... })\` after a login and \`WakeelChat.logout()\` after a
+logout. "Signed-in users only" hides the widget from everyone who is not logged in. Make the hash on your
+server, never in the page (the secret would leak):
+
+\`\`\`js
+// Node.js
+const hash = crypto.createHmac('sha256', process.env.WAKEEL_WIDGET_SECRET).update(String(user.id)).digest('hex');
+\`\`\`
+
+\`\`\`php
+// PHP
+$hash = hash_hmac('sha256', (string) $user->id, getenv('WAKEEL_WIDGET_SECRET'));
+\`\`\`
+
+\`\`\`python
+# Python
+hash = hmac.new(os.environ["WAKEEL_WIDGET_SECRET"].encode(), str(user.id).encode(), hashlib.sha256).hexdigest()
+\`\`\`
+
 ## Webhooks (Wakeel calling you)
-One format for every channel: WhatsApp (Meta Cloud and QR numbers), Instagram, Messenger, TikTok and the
-website widget. Register an HTTPS endpoint on **Developer Tools → Signed webhooks**, or from your own system
+One format for every channel: WhatsApp (Meta Cloud and QR numbers), Instagram, Messenger, TikTok, the
+website widget and API channels. Register an HTTPS endpoint on **Developer Tools → Signed webhooks**, or from your own system
 with an API key (\`POST /api/v1/webhooks\`, tag **Webhooks** below). The answer shows the endpoint's signing
 \`secret\` **once**: store it.
 
 | Event | Sent when |
 |---|---|
 | \`message.received\` | A customer sent a message, on any channel |
+| \`message.sent\` | A message went to the customer from a Live Chat conversation: a person's reply, a flow step, an automatic reply (any channel). An API channel's product gets the team's replies this way |
 | \`message.status\` | A message sent from a WhatsApp Meta Cloud number was sent, delivered, read or failed (Live Chat, the API, campaigns, automatic replies). One per status: an account that sends campaigns gets many |
 | \`conversation.opened\` | A ticket was opened on the conversation: the customer wrote, a person or a flow opened it, or the API |
 | \`conversation.assigned\` | A person has the conversation now (a human took over): the team's routing, assigned by hand, taken by an agent, a flow's hand-off, or the API. From a flow's hand-off to a team nobody could take yet, \`assignee\` is null and \`team\` is set |
@@ -261,6 +319,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
       { name: 'Inbox', description: 'Read the conversations of Live Chat and reply from your own system (needs the Live Chat feature)' },
       { name: 'Contacts', description: 'Contacts and contact groups (the audience of campaigns)' },
       { name: 'Channels', description: 'Your numbers and channels' },
+      { name: 'API channel', description: 'Your own chat screen (an app, a portal, an ERP): send your customers\' messages to Live Chat and read their conversation. The team\'s replies come as the message.sent webhook' },
       { name: 'Tickets', description: 'Support tickets opened on conversations' },
       { name: 'Webhooks', description: 'Endpoints that receive signed events (message.received, conversation.assigned…), and their delivery log. A partner\'s "connect" button can register itself with the account\'s API key. Owner only: an API key, or the owner\'s dashboard login (team members are refused).' }
     ],
@@ -539,7 +598,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
 
       // ── Channels ─────────────────────────────────────────────────────────────────────────────────
       '/api/v1/channels': {
-        get: operation('Channels', 'List your numbers and channels', 'Every Live Chat channel of the account: Meta Cloud numbers (META_CLOUD), website widgets (WEBCHAT), Instagram, Messenger and TikTok accounts; with `include=qr`, the numbers linked by QR (BAILEYS) too. Use the `id` as `channelId` elsewhere.',
+        get: operation('Channels', 'List your numbers and channels', 'Every Live Chat channel of the account: Meta Cloud numbers (META_CLOUD), website widgets (WEBCHAT), Instagram, Messenger and TikTok accounts, API channels (API); with `include=qr`, the numbers linked by QR (BAILEYS) too. Use the `id` as `channelId` elsewhere.',
           { 200: jsonResponse('Channels', dataOf({ type: 'array', items: ref('Channel') })) },
           { parameters: [{ name: 'include', in: 'query', schema: { type: 'string', enum: ['qr'] }, description: '`qr` adds the numbers linked by QR' }] })
       },
@@ -577,6 +636,45 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
         get: operation('Channels', 'List a QR number\'s WhatsApp groups', 'The groups the number\'s phone is in. Send to a group with its `id` as `phone`.',
           { 200: jsonResponse('Groups', dataOf({ type: 'array', items: { type: 'object', properties: { id: { type: 'string', example: '120363025246125486@g.us' }, name: { type: 'string' }, participantsCount: { type: 'integer' } } } })), 404: errorRef('NotFound') },
           { parameters: [{ name: 'channelId', in: 'path', required: true, schema: UUID, description: 'The QR number (`id` from GET /api/whatsapp/numbers)' }] })
+      },
+      // ── API channel ────────────────────────────────────────────────────────────────────────
+      '/api/v1/api-channels': {
+        get: operation('API channel', 'List your API channels', 'The API channels of the account (made on Developer Tools → API channels). `id` is the channel to send to.',
+          { 200: jsonResponse('API channels', dataOf({ type: 'array', items: ref('ApiChannel') }), { success: true, data: [{ id: '2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e', name: 'Mobile app', enabled: true, createdAt: '2026-12-07T09:30:00.000Z' }] }) })
+      },
+      '/api/v1/api-channels/{id}/messages': {
+        post: operation('API channel', 'Send a customer message to Live Chat',
+          'A message your customer wrote in your product. It reaches Live Chat like a WhatsApp message (ticket, team, working hours, flows, AI agent), in the conversation of `user.id`. `user` is checked strictly: a wrong field is a 400 that names it. Give `message_id` (your own id of the message) to make a retry safe: the same id is taken once (`duplicate: true`). The team\'s replies come as the webhook `message.sent`.',
+          { 201: jsonResponse('Received', dataOf(ref('ApiChannelReceived')), { success: true, data: { thread_id: '674a1f2c3d4e5f6789012345', external_id: 'apiin.2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e.msg-8812', duplicate: false, flow_handled: false } }),
+            404: errorRef('NotFound'), 409: jsonResponse('The channel is switched off in the dashboard', ref('Error'), { success: false, error: { message: 'This API channel is switched off in the dashboard', code: 'CHANNEL_OFF' } }) },
+          {
+            parameters: [idParam('API channel id (GET /api/v1/api-channels)')],
+            requestBody: jsonBody(ref('ApiChannelMessageIn'), {
+              user: { id: '12345', name: 'Sara Ahmed', email: 'sara@example.com', phone: '966500000000', attributes: { company: 'Al Ufuq', plan: 'Pro' } },
+              text: 'My invoice shows the wrong amount',
+              message_id: 'msg-8812'
+            })
+          }),
+        get: operation('API channel', 'Read a customer\'s conversation',
+          'The messages of `user_id`\'s conversation, oldest first, without the team\'s notes: what the customer sent and what the team, a flow or an automatic reply sent. Without `after`: the latest `limit` messages. With `after`: the next `limit` messages after that time (keep the last `created_at` to read on).',
+          { 200: jsonResponse('Messages', dataOf({ type: 'object', properties: { thread_id: { type: ['string', 'null'] }, messages: { type: 'array', items: ref('ApiChannelMessage') } } }), {
+            success: true,
+            data: {
+              thread_id: '674a1f2c3d4e5f6789012345',
+              messages: [
+                { id: '674a1f2c3d4e5f6789012399', direction: 'inbound', from: 'customer', type: 'text', text: 'My invoice shows the wrong amount', options: null, link: null, media_url: null, mime_type: null, status: 'delivered', created_at: '2026-12-07T09:30:00.000Z' },
+                { id: '674a1f2c3d4e5f67890123a0', direction: 'outbound', from: 'agent', type: 'text', text: 'Sorry about that, we are fixing it now', options: null, link: null, media_url: null, mime_type: null, status: 'sent', created_at: '2026-12-07T09:32:10.000Z' }
+              ]
+            }
+          }), 404: errorRef('NotFound') },
+          {
+            parameters: [
+              idParam('API channel id (GET /api/v1/api-channels)'),
+              { name: 'user_id', in: 'query', required: true, schema: { type: 'string' }, description: 'The customer\'s id in your system (`user.id` you sent)' },
+              { name: 'after', in: 'query', schema: DATE, description: 'Only messages after this time' },
+              { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 }, description: 'How many messages' }
+            ]
+          })
       },
       '/api/v1/meta/channels': {
         get: operation('Channels', 'List Meta Cloud numbers', 'Only the Meta Cloud API numbers, with their Meta ids (phone_number_id, WABA id).',
@@ -693,6 +791,15 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
           assignee: null,
           flow_handled: false
         }),
+      'message.sent': signedEvent('message.sent', 'A message went to the customer (any channel)',
+        'A message saved in a Live Chat conversation and sent to the customer: a person\'s reply (`sent_by: agent`, `agent` is who), or a flow step, an automatic reply, the rating request (`sent_by: bot`). Team notes and messages that failed are not sent. For an **API channel** this is how the reply reaches your product: show `message` to `contact.user_id`. `options` are buttons the customer may tap: send the chosen one back with `interactive_id`.',
+        'MessageSentData', {
+          thread_id: '674a1f2c3d4e5f6789012345',
+          ticket_id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b',
+          channel: { id: '2d0b5d6e-7f3c-4a2b-9c1e-8f4a6b7c8d9e', type: 'api', name: 'Mobile app' },
+          contact: { address: 'api:12345', phone: null, name: 'Sara Ahmed', user_id: '12345' },
+          message: { id: '674a1f2c3d4e5f67890123a0', external_id: 'api.5d2e8a1f0c3b4e67', type: 'text', text: 'Sorry about that, we are fixing it now', options: null, link: null, media_url: null, mime_type: null, location: null, sent_by: 'agent', agent: { id: '7c9e6679-7425-40de-944b-e07fc1f90ae7', name: 'Ahmed' }, timestamp: '2026-12-07T09:32:10.000Z' }
+        }),
       'message.status': signedEvent('message.status', 'A sent message was sent, delivered, read or failed',
         'For messages sent from a WhatsApp **Meta Cloud** number: from Live Chat, the API, campaigns and automatic replies. `message.external_id` is the `metaMessageId` the API answered when you sent it; `message.id` and `thread_id` are set when the message is in a Live Chat conversation (null for an API send or a campaign). Every status Meta reports is passed on, so one can repeat or arrive after a later one: keep the furthest (sent → delivered → read; failed ends it). `error` is Meta\'s reason for a failed message. Other channels do not report delivery. Campaigns send one event per status per recipient: subscribe only if you use it.',
         'MessageStatusData', {
@@ -773,7 +880,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
           type: 'object',
           properties: {
             id: UUID,
-            providerType: { type: 'string', enum: ['BAILEYS', 'META_CLOUD', 'WEBCHAT', 'MESSENGER', 'INSTAGRAM', 'TIKTOK'], description: 'BAILEYS = QR-connected number, META_CLOUD = Meta Cloud API number' },
+            providerType: { type: 'string', enum: ['BAILEYS', 'META_CLOUD', 'WEBCHAT', 'MESSENGER', 'INSTAGRAM', 'TIKTOK', 'API'], description: 'BAILEYS = QR-connected number, META_CLOUD = Meta Cloud API number' },
             name: { type: ['string', 'null'], example: 'Support line' },
             phoneNumber: { type: ['string', 'null'], example: '966500000000' },
             displayPhoneNumber: { type: ['string', 'null'], example: '+966 50 000 0000' },
@@ -953,16 +1060,17 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
           type: 'object',
           properties: {
             id: { type: ['string', 'null'], description: 'Channel id (GET /api/v1/channels)' },
-            type: { type: ['string', 'null'], enum: ['whatsapp', 'whatsapp_qr', 'instagram', 'messenger', 'tiktok', 'webchat', null] },
+            type: { type: ['string', 'null'], enum: ['whatsapp', 'whatsapp_qr', 'instagram', 'messenger', 'tiktok', 'webchat', 'api', null] },
             name: { type: ['string', 'null'] }
           }
         },
         WebhookContact: {
           type: 'object',
           properties: {
-            address: { type: 'string', description: 'The customer on this channel: phone on WhatsApp, `ig:<id>`, `fb:<id>`, `tt:<id>`, `web:<visitor>`', example: '966500000000' },
+            address: { type: 'string', description: 'The customer on this channel: phone on WhatsApp, `ig:<id>`, `fb:<id>`, `tt:<id>`, `web:<visitor>`, `api:<your user id>`', example: '966500000000' },
             phone: { type: ['string', 'null'], description: 'Phone number when known (WhatsApp, or left on the website widget)' },
-            name: { type: ['string', 'null'] }
+            name: { type: ['string', 'null'] },
+            user_id: { type: ['string', 'null'], description: 'The customer\'s id in your own system: API channel customers and signed-in website users; null otherwise' }
           }
         },
         WebhookPerson: { type: ['object', 'null'], properties: { id: { type: 'string' }, name: { type: ['string', 'null'] } } },
@@ -1008,6 +1116,90 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
             },
             assignee: { ...ref('WebhookPerson'), description: 'Who has the conversation now; null = nobody' },
             flow_handled: { type: 'boolean', description: 'A Wakeel flow already answered this message' }
+          }
+        },
+        MessageSentData: {
+          type: 'object',
+          properties: {
+            thread_id: { type: 'string', description: 'The Live Chat conversation' },
+            ticket_id: { type: ['string', 'null'] },
+            channel: ref('WebhookChannel'),
+            contact: { ...ref('WebhookContact'), description: 'Who the message went to' },
+            message: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: 'Wakeel\'s message id' },
+                external_id: { type: ['string', 'null'], description: 'The platform\'s id (WhatsApp wamid…); `api.…` on an API channel' },
+                type: { type: 'string', example: 'text', description: 'text, image, video, audio, document, interactive, location, template' },
+                text: { type: ['string', 'null'], description: 'The text, a media caption, or the question above buttons' },
+                options: { type: ['array', 'null'], items: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' } } }, description: 'Buttons the customer may tap (a flow question); send the chosen id back as `interactive_id`' },
+                link: { type: ['object', 'null'], properties: { text: { type: ['string', 'null'] }, url: { type: ['string', 'null'] } }, description: 'A button that opens a link' },
+                media_url: { type: ['string', 'null'], description: 'Full URL of the file; send your API key (Authorization: Bearer) to download it' },
+                mime_type: { type: ['string', 'null'] },
+                location: { type: ['object', 'null'], properties: { latitude: { type: 'number' }, longitude: { type: 'number' }, name: { type: ['string', 'null'] }, address: { type: ['string', 'null'] } } },
+                sent_by: { type: 'string', enum: ['agent', 'bot'], description: 'agent = a person wrote it; bot = a flow, an automatic reply, the AI agent' },
+                agent: { ...ref('WebhookPerson'), description: 'The person who wrote it (null for the account owner and for bot messages)' },
+                timestamp: DATE
+              }
+            }
+          }
+        },
+        ApiChannel: {
+          type: 'object',
+          properties: {
+            id: UUID,
+            name: { type: 'string', example: 'Mobile app' },
+            enabled: { type: 'boolean', description: 'false = switched off in the dashboard: messages are refused (409)' },
+            createdAt: DATE
+          }
+        },
+        ApiChannelUser: {
+          type: 'object',
+          required: ['id'],
+          description: 'Who the customer is in your system (see Customers from your own system at the top)',
+          properties: {
+            id: { type: 'string', maxLength: 128, example: '12345', description: 'The customer\'s id in your system; the same id is the same conversation' },
+            name: { type: 'string', maxLength: 80, example: 'Sara Ahmed' },
+            email: { type: 'string', example: 'sara@example.com' },
+            phone: { type: 'string', example: '966500000000', description: 'With the country code; shown to the team, not verified' },
+            attributes: { type: 'object', maxProperties: 20, additionalProperties: { type: ['string', 'number', 'boolean'] }, example: { company: 'Al Ufuq', plan: 'Pro' }, description: 'More details for the team: keys up to 40 letters, digits, spaces, _ or -; values up to 200 characters' }
+          }
+        },
+        ApiChannelMessageIn: {
+          type: 'object',
+          required: ['user'],
+          description: 'Give `text`, `media`, or both',
+          properties: {
+            user: ref('ApiChannelUser'),
+            text: { type: 'string', maxLength: 4096, example: 'My invoice shows the wrong amount' },
+            media: { type: 'object', required: ['url', 'type'], properties: { url: { type: 'string', example: 'https://files.example.com/invoice-221.pdf', description: 'https:// link the team can open' }, type: { type: 'string', enum: ['image', 'video', 'audio', 'document'] }, mime_type: { type: 'string', example: 'application/pdf' } } },
+            interactive_id: { type: 'string', description: 'The id of a button the customer tapped (from `options` of message.sent)' },
+            message_id: { type: 'string', maxLength: 100, example: 'msg-8812', description: 'Your own id of this message: a retry with the same id is taken once' }
+          }
+        },
+        ApiChannelReceived: {
+          type: 'object',
+          properties: {
+            thread_id: { type: ['string', 'null'], description: 'The Live Chat conversation' },
+            external_id: { type: 'string' },
+            duplicate: { type: 'boolean', description: 'true = this message_id was already taken: nothing new was added' },
+            flow_handled: { type: 'boolean', description: 'A Wakeel flow already answered (its reply comes as message.sent)' }
+          }
+        },
+        ApiChannelMessage: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            direction: { type: 'string', enum: ['inbound', 'outbound'] },
+            from: { type: 'string', enum: ['customer', 'agent', 'bot'] },
+            type: { type: 'string', example: 'text' },
+            text: { type: 'string' },
+            options: { type: ['array', 'null'], items: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' } } } },
+            link: { type: ['object', 'null'], properties: { text: { type: 'string' }, url: { type: 'string' } } },
+            media_url: { type: ['string', 'null'] },
+            mime_type: { type: ['string', 'null'] },
+            status: { type: ['string', 'null'], example: 'sent' },
+            created_at: DATE
           }
         },
         PaymentEventData: {

@@ -4,7 +4,9 @@
 //   { id: "evt_…", type, created_at, account_id, data }
 //
 //   message.received         a customer wrote, on any channel: WhatsApp (Meta and QR), Instagram, Messenger,
-//                            TikTok, the website widget
+//                            TikTok, the website widget, an API channel
+//   message.sent             a message went to the customer from a Live Chat conversation: a person's reply, a flow
+//                            step, an automatic reply (any channel); an API channel's replies reach its product this way
 //   message.status           Meta reported sent / delivered / read / failed for a message a Meta Cloud number
 //                            sent (Live Chat, the API, campaigns, automatic replies)
 //   conversation.opened      a ticket was opened on the conversation (the customer wrote, a person, a flow, the API)
@@ -28,7 +30,7 @@ const { phoneOf } = require('../channels/channel.kinds');
 
 const PAYMENT_EVENTS = { paid: 'payment.paid', expired: 'payment.expired', canceled: 'payment.canceled' };
 const EVENT_TYPES = [
-  'message.received', 'message.status',
+  'message.received', 'message.sent', 'message.status',
   'conversation.opened', 'conversation.assigned', 'conversation.unassigned', 'conversation.closed', 'conversation.reopened',
   'conversation.rated', 'conversation.summarized',
   ...Object.values(PAYMENT_EVENTS)
@@ -36,7 +38,7 @@ const EVENT_TYPES = [
 // Delivery statuses Meta reports for a sent message, in the order they happen (failed can follow any)
 const MESSAGE_STATUSES = ['sent', 'delivered', 'read', 'failed'];
 const TEST_EVENT = 'webhook.test';
-const CHANNEL_TYPES = { META_CLOUD: 'whatsapp', BAILEYS: 'whatsapp_qr', WEBCHAT: 'webchat', MESSENGER: 'messenger', INSTAGRAM: 'instagram', TIKTOK: 'tiktok' };
+const CHANNEL_TYPES = { META_CLOUD: 'whatsapp', BAILEYS: 'whatsapp_qr', WEBCHAT: 'webchat', MESSENGER: 'messenger', INSTAGRAM: 'instagram', TIKTOK: 'tiktok', API: 'api' };
 const CHANNEL_FIELDS = { id: true, name: true, providerType: true, phoneNumber: true, displayPhoneNumber: true };
 // tickets.assigned_via → how the conversation was taken, as the event says it
 const VIA = { ROUTING: 'routing', MANUAL: 'manual', SELF: 'self', FLOW: 'flow', OPEN: 'open', REPLY: 'reply', API: 'api' };
@@ -59,7 +61,9 @@ function channelInfo(channel, fallbackId = null) {
 const contactInfo = (thread, channel) => ({
   address: thread?.contactPhone || null,
   phone: thread ? phoneOf(thread, channel) : null,
-  name: thread?.contactName || null
+  name: thread?.contactName || null,
+  // The customer's id in the business's own system (API channel, signed-in website users), null otherwise
+  user_id: thread?.contactInfo?.userId || null
 });
 
 /** Media of the inbox is served by the API (/api/v1/chat/media/…): a full URL, fetched with the API key */
@@ -151,6 +155,40 @@ function messageReceived(tenantId, { channelId, thread, chatMessage, message = {
   });
 }
 
+// ─── message.sent ──────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A message to the customer saved in a Live Chat conversation (chat.service): a person's reply, a flow step,
+ * an automatic reply… on any channel. A team note or a message that failed is not one. channel: the channel
+ * row; chatMessage: the saved ChatMessage.
+ */
+function messageSent(tenantId, { channel, thread, chatMessage }) {
+  if (!chatMessage || chatMessage.isInternal || chatMessage.type === 'INTERNAL_NOTE' || chatMessage.status === 'FAILED') return Promise.resolve(null);
+  return publish(tenantId, 'message.sent', async () => {
+    const interactive = chatMessage.interactive || null;
+    return {
+      thread_id: String(thread._id),
+      ticket_id: chatMessage.ticketId || null,
+      channel: channelInfo(channel, thread.channelId),
+      contact: contactInfo(thread, channel),
+      message: {
+        id: String(chatMessage._id),
+        external_id: chatMessage.metaMessageId || null,
+        type: String(chatMessage.type || 'TEXT').toLowerCase(),
+        text: interactive?.body ?? chatMessage.content ?? null,
+        options: Array.isArray(interactive?.options) ? interactive.options.map(o => ({ id: o.id, title: o.title })) : null,
+        link: interactive?.link ? { text: interactive.link.text || null, url: interactive.link.url || null } : null,
+        media_url: absoluteUrl(chatMessage.mediaUrl),
+        mime_type: chatMessage.mediaMime || null,
+        location: locationInfo(chatMessage.location),
+        sent_by: chatMessage.isAutomated ? 'bot' : 'agent',
+        agent: !chatMessage.isAutomated && chatMessage.senderId ? await memberOf(tenantId, chatMessage.senderId) : null,
+        timestamp: new Date(chatMessage.createdAt || Date.now()).toISOString()
+      }
+    };
+  });
+}
+
 /** The message of a WhatsApp QR (Baileys) event in the common shape, or null for what is not a message */
 function describeBaileysMessage(raw) {
   let m = raw || {};
@@ -222,7 +260,7 @@ async function qrMessageReceived(tenantId, msg, channelId = null) {
       thread_id: null,
       ticket_id: null,
       channel: channel ? channelInfo(channel) : { id: null, type: 'whatsapp_qr', name: null },
-      contact: { address: phone, phone, name: msg.pushName || null },
+      contact: { address: phone, phone, name: msg.pushName || null, user_id: null },
       message: {
         id: msg.key.id || null,
         external_id: msg.key.id || null,
@@ -273,7 +311,7 @@ function messageStatus(tenantId, { channelId, statusUpdate = {} }) {
       thread_id: chatMessage?.threadId ? String(chatMessage.threadId) : null,
       ticket_id: chatMessage?.ticketId || null,
       channel: channelInfo(channel, channelId),
-      contact: thread ? contactInfo(thread, channel) : { address: recipient || null, phone: recipient || null, name: null },
+      contact: thread ? contactInfo(thread, channel) : { address: recipient || null, phone: recipient || null, name: null, user_id: null },
       message: {
         id: chatMessage ? String(chatMessage._id) : null,
         external_id: externalId,
@@ -409,6 +447,7 @@ module.exports = {
   actorSource,
   publish,
   messageReceived,
+  messageSent,
   qrMessageReceived,
   describeBaileysMessage,
   messageStatus,

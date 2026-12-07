@@ -280,7 +280,7 @@ const payments = computed(() => config.value.payments || { connected: false })
 const t = (ar, en) => (props.isAr ? ar : en)
 
 // How many buttons each channel draws before they become a list (server: channel.kinds)
-const REPLY_BUTTONS = { META_CLOUD: 3, TIKTOK: 3, WEBCHAT: 10, MESSENGER: 10, INSTAGRAM: 10 }
+const REPLY_BUTTONS = { META_CLOUD: 3, TIKTOK: 3, WEBCHAT: 10, MESSENGER: 10, INSTAGRAM: 10, API: 10 }
 const replyButtons = computed(() => REPLY_BUTTONS[props.kind] || 3)
 const maxChoices = computed(() => (props.kind === 'TIKTOK' ? 3 : 10))
 
