@@ -68,7 +68,8 @@ function channelList(rows, tenant, { hasQr, allChannels }) {
       .filter(r => r.providerType !== 'BAILEYS')
       .map((r) => {
         const type = CHANNEL_TYPES[r.providerType] || 'whatsapp';
-        const connected = r.status === 'CONNECTED' && !(type === 'webchat' && r.settings?.enabled === false);
+        const connected = r.status === 'CONNECTED' && !(type === 'webchat' && r.settings?.enabled === false)
+          && !require('../tiktok/tiktok.authorization').needsReconnect(r); // TikTok's approval ended
         return { id: r.id, type, name: r.name || r.displayPhoneNumber || r.phoneNumber || null, connected, path: CONNECT_PAGES[type] };
       })
   ];

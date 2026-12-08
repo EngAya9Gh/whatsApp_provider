@@ -42,7 +42,9 @@ const view = (c, prices) => ({
   picture: c.settings?.picture || null,
   pageName: c.settings?.pageName || null,
   createdAt: c.createdAt,
-  billing: { price: prices[c.providerType] || null, paidUntil: prices[c.providerType] ? c.paidUntil : null, state: prices[c.providerType] ? c.billingState || null : null }
+  billing: { price: prices[c.providerType] || null, paidUntil: prices[c.providerType] ? c.paidUntil : null, state: prices[c.providerType] ? c.billingState || null : null },
+  // TikTok: when its approval ends, and whether it must be connected again (tiktok/tiktok.authorization.js)
+  authorization: c.providerType === 'TIKTOK' && c.status === 'CONNECTED' ? require('../tiktok/tiktok.authorization').authorizationOf(c.settings) : null
 });
 
 class SocialService {

@@ -1,15 +1,23 @@
 // Connecting a TikTok account: the business clicks "Connect TikTok", approves our app on TikTok's own page
 // and comes back to the dashboard with a one-time code; that code becomes the channel's tokens. The access
-// token lasts one day and is renewed with the refresh token (one year) right before it is needed.
+// token lasts one day (expires_in) and is renewed with the refresh token right before it is needed. Each
+// renewal gives a new refresh token and voids the one sent, so the newest one is always saved and used.
+// The approval itself ends after a year (refresh_token_expires_in): the dashboard warns two weeks before,
+// and when it ends or TikTok refuses a renewal the channel asks to be connected again
+// (tiktok.authorization.js).
 // The channel is listed, billed and disconnected like Instagram and Messenger (social/social.service.js).
 const crypto = require('crypto');
 const prisma = require('../../config/prisma');
 const logger = require('../../utils/logger');
 const api = require('./tiktok.api');
+const { settingsOf, authorizationOf } = require('./tiktok.authorization');
 
 const STATE_TTL_S = 15 * 60;
 const RENEW_BEFORE_MS = 10 * 60 * 1000;
 const httpError = (status, message, code) => Object.assign(new Error(message), { status, code });
+const reconnectError = () => httpError(400, 'TikTok asks to connect the account again (the authorization expired or was removed).', 'RECONNECT');
+const iso = (date) => (date instanceof Date && !Number.isNaN(date.getTime()) ? date.toISOString() : null);
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 // Which Wakeel account started each connect (the state TikTok echoes back), kept 15 minutes
 const memory = new Map();
@@ -80,7 +88,7 @@ class TikTokService {
     const channel = await socialService._upsert(tenantId, 'TIKTOK', t.openId, {
       name,
       token: t.accessToken,
-      settings: { username: p.username, displayName: p.displayName, picture: p.picture, scope: t.scope },
+      settings: { username: p.username, displayName: p.displayName, picture: p.picture, scope: t.scope, refreshExpiresAt: iso(t.refreshExpiresAt) },
       extra: { refreshToken: t.refreshToken, tokenExpiresAt: t.expiresAt }
     });
     return { id: channel.id, kind: 'TIKTOK', name: channel.name, picture: p.picture || null, webhook };
@@ -98,20 +106,43 @@ class TikTokService {
       const current = await prisma.whatsAppChannel.findUnique({ where: { id: channel.id } });
       if (!current) throw httpError(404, 'TikTok channel not found');
       if (fresh(current)) return current.metaAccessToken;
-      if (!current.refreshToken) throw httpError(400, 'TikTok is disconnected. Connect the TikTok account again.', 'RECONNECT');
+      const auth = authorizationOf(current.settings);
+      if (!current.refreshToken || (auth.expiresAt && new Date(auth.expiresAt).getTime() <= Date.now())) {
+        await this._needsReconnect(current, 'EXPIRED');
+        throw reconnectError();
+      }
       let t;
       try {
         t = await api.refresh(current.refreshToken);
       } catch (err) {
         logger.error(`[TikTok] Token renewal failed for channel ${channel.id}: ${api.errorText(err)}`);
-        throw httpError(400, 'TikTok asks to connect the account again (the authorization expired or was removed).', 'RECONNECT');
+        if (!api.authEnded(err)) throw httpError(503, 'TikTok did not answer. Try again in a moment.', 'TIKTOK_UNAVAILABLE');
+        await this._needsReconnect(current, 'REFUSED', api.errorText(err));
+        throw reconnectError();
       }
-      await prisma.whatsAppChannel.update({
-        where: { id: channel.id },
-        data: { metaAccessToken: t.accessToken, refreshToken: t.refreshToken || current.refreshToken, tokenExpiresAt: t.expiresAt }
-      });
+      // The refresh token just sent is void now: losing the new one would end the channel, so try twice
+      const next = { ...settingsOf(current.settings), refreshExpiresAt: iso(t.refreshExpiresAt) || settingsOf(current.settings).refreshExpiresAt || null };
+      delete next.reconnect; // renewed: a refusal before (a TikTok glitch, our app's keys) is over
+      const data = { metaAccessToken: t.accessToken, refreshToken: t.refreshToken || current.refreshToken, tokenExpiresAt: t.expiresAt, settings: next };
+      try {
+        await prisma.whatsAppChannel.update({ where: { id: channel.id }, data });
+      } catch (err) {
+        logger.error(`[TikTok] Saving the renewed tokens of channel ${channel.id} failed, trying again: ${err.message}`);
+        await sleep(500);
+        await prisma.whatsAppChannel.update({ where: { id: channel.id }, data });
+      }
       return t.accessToken;
     });
+  }
+
+  /** The channel asks to be connected again (shown on the dashboard; no monthly fee meanwhile) */
+  async _needsReconnect(channel, reason, detail = null) {
+    const settings = settingsOf(channel.settings);
+    if (channel.status !== 'CONNECTED' || settings.reconnect?.reason === reason) return;
+    const reconnect = { reason, at: new Date().toISOString(), ...(detail && { detail: String(detail).slice(0, 200) }) };
+    await prisma.whatsAppChannel.update({ where: { id: channel.id }, data: { settings: { ...settings, reconnect } } })
+      .catch(err => logger.error(`[TikTok] Could not mark channel ${channel.id} for reconnecting: ${err.message}`));
+    logger.warn(`[TikTok] Channel ${channel.id} must be connected again (${reason}${detail ? `: ${detail}` : ''})`);
   }
 }
 

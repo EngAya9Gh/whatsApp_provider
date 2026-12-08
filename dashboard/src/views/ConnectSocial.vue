@@ -47,8 +47,17 @@
               <template v-if="c.billing.price"> · {{ c.billing.price }} {{ isAr ? 'ر.س شهرياً' : 'SAR / month' }}</template>
               <span v-if="c.billing.state === 'UNPAID'" class="text-red-600 font-bold"> · {{ isAr ? 'متوقف: الرصيد لا يكفي' : 'Stopped: balance too low' }}</span>
             </div>
+            <!-- TikTok: its approval lasts a year, then the account is connected again -->
+            <div v-if="authState(c) === 'RECONNECT'" class="text-xs text-red-600 font-bold mt-1">
+              <i class="fas fa-circle-exclamation me-1"></i>{{ isAr ? 'انتهت موافقة تيك توك على الربط. أعد ربط الحساب لاستقبال الرسائل والرد عليها.' : 'TikTok\'s approval ended. Connect the account again to receive and answer messages.' }}
+            </div>
+            <div v-else-if="authState(c) === 'EXPIRING'" class="text-xs text-amber-600 font-bold mt-1">
+              <i class="fas fa-clock me-1"></i>{{ isAr ? `تنتهي موافقة تيك توك خلال ${c.authorization.daysLeft} يوم (${dayText(c.authorization.expiresAt)}). أعد الربط قبل ذلك حتى لا تتوقف الرسائل.` : `TikTok's approval ends in ${c.authorization.daysLeft} days (${dayText(c.authorization.expiresAt)}). Connect again before then so messages do not stop.` }}
+            </div>
           </div>
-          <span class="pill" :class="c.status === 'CONNECTED' ? 'on' : 'off'">{{ c.status === 'CONNECTED' ? (isAr ? 'متصل' : 'Connected') : (isAr ? 'مفصول' : 'Disconnected') }}</span>
+          <span v-if="authState(c) === 'RECONNECT'" class="pill off">{{ isAr ? 'يحتاج إعادة ربط' : 'Reconnect needed' }}</span>
+          <span v-else class="pill" :class="c.status === 'CONNECTED' ? 'on' : 'off'">{{ c.status === 'CONNECTED' ? (isAr ? 'متصل' : 'Connected') : (isAr ? 'مفصول' : 'Disconnected') }}</span>
+          <button v-if="authState(c) === 'RECONNECT' || authState(c) === 'EXPIRING'" type="button" class="primary tiktok reconnect" :disabled="!tiktok.enabled || busy" @click="connectTikTok"><i class="fas fa-rotate"></i>{{ isAr ? 'أعد الربط' : 'Connect again' }}</button>
           <button v-if="c.status === 'CONNECTED'" type="button" class="danger" @click="disconnect(c)"><i class="fas fa-link-slash"></i></button>
         </div>
       </section>
@@ -135,6 +144,8 @@ const KIND_LABEL = { INSTAGRAM: 'Instagram', MESSENGER: 'Messenger', TIKTOK: 'Ti
 const kindIcon = (kind) => KIND_ICON[kind] || KIND_ICON.MESSENGER
 const kindLabel = (kind) => KIND_LABEL[kind] || 'Messenger'
 const errorText = (err) => err?.response?.data?.error?.message || err?.message || ''
+const authState = (c) => c.authorization?.state || null
+const dayText = (date) => (date ? new Date(date).toLocaleDateString(isAr.value ? 'ar-SA-u-ca-gregory' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '')
 
 async function load() {
   try {
@@ -287,6 +298,7 @@ onMounted(async () => {
 <style scoped>
 .card { background: white; border: 1px solid #e2e8f0; border-radius: 16px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); padding: 20px; margin-bottom: 16px; }
 .primary.tiktok { background: #0f172a; }
+.primary.reconnect { padding: 6px 12px; font-size: .8rem; white-space: nowrap; }
 .card-title { display: flex; align-items: center; gap: 10px; font-weight: 800; color: #1e293b; font-size: 15px; margin-bottom: 14px; }
 .checklist { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: #475569; line-height: 1.7; }
 .checklist b { color: #1e293b; }

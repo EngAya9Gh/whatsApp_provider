@@ -27,6 +27,7 @@ const fakePrisma = {
     },
     findMany: async ({ where }) => channels.filter(c => (where.tenantId ? c.tenantId === where.tenantId : true)
       && (!where.providerType || where.providerType.in.includes(c.providerType))
+      && (!where.status || c.status === where.status)
       && (!where.OR || c.paidUntil === null || c.paidUntil <= where.OR[1].paidUntil.lte))
   },
   walletTransaction: { findMany: async () => rows },
@@ -48,7 +49,7 @@ const webchat = require(fromRoot('src/modules/webchat/webchat.service'));
 
 const NOW = new Date('2026-11-18T10:00:00Z');
 const widget = (extra = {}) => {
-  const c = { id: `w${channels.length + 1}`, tenantId: 'T', providerType: 'WEBCHAT', name: 'موقع المتجر', paidUntil: null, billingState: null, ...extra };
+  const c = { id: `w${channels.length + 1}`, tenantId: 'T', providerType: 'WEBCHAT', status: 'CONNECTED', name: 'موقع المتجر', paidUntil: null, billingState: null, ...extra };
   channels.push(c);
   return c;
 };
@@ -98,6 +99,22 @@ test('still inside a paid month: it keeps working even if the next charge fails'
   balance = 0;
   const c = widget({ paidUntil: new Date('2026-11-25T00:00:00Z'), billingState: 'ACTIVE' });
   assert.strictEqual((await billing.chargeChannel(c, { now: NOW })).state, 'ACTIVE');
+});
+
+test('a disconnected channel (kept for its tickets) and a TikTok channel waiting to be connected again pay nothing', async () => {
+  settings = { channelPriceWebchat: 49, channelPriceTiktok: 30 };
+  const due = new Date('2026-11-01T00:00:00Z');
+  widget({ providerType: 'INSTAGRAM', status: 'DISCONNECTED', paidUntil: due });
+  const tiktok = widget({ providerType: 'TIKTOK', paidUntil: due, settings: { reconnect: { reason: 'REFUSED' } } });
+  const ended = widget({ providerType: 'TIKTOK', paidUntil: due, settings: { refreshExpiresAt: '2026-10-01T00:00:00Z' } });
+  const working = widget({ providerType: 'TIKTOK', paidUntil: due, settings: { refreshExpiresAt: '2099-01-01T00:00:00Z' } });
+  assert.strictEqual((await billing.chargeDue(NOW)).charged, 1);
+  assert.deepStrictEqual(ledger.map(l => l.channelId), [working.id]);
+
+  // Connected again: the next run charges it from today
+  delete tiktok.settings.reconnect;
+  ended.settings = {};
+  assert.strictEqual((await billing.chargeDue(NOW)).charged, 2);
 });
 
 test('free kinds, and accounts without wallet charges, pay nothing', async () => {

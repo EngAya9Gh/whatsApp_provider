@@ -36,6 +36,20 @@ function unwrap(res) {
 }
 const errorText = (err) => (err instanceof TikTokError ? err.message : err.response?.data?.message || err.message);
 
+/**
+ * TikTok refused the authorization itself (it ended, the business removed our app, or the refresh token was
+ * already replaced by a newer one): the business has to approve our app again. A network error, a timeout,
+ * TikTok's rate limit (40100) or its own server errors (5xxxx, HTTP 5xx) are not that: try again later.
+ */
+function authEnded(err) {
+  if (err instanceof TikTokError) {
+    const code = Number(err.tiktokCode);
+    return Number.isFinite(code) && code !== 40100 && code < 50000;
+  }
+  const status = err?.response?.status;
+  return status === 400 || status === 401 || status === 403;
+}
+
 /** The authorization page for one connect attempt (state ties the answer to the account that started it) */
 function authorizeUrl(state) {
   const url = new URL(process.env.TIKTOK_AUTH_URL);
@@ -114,5 +128,5 @@ function validSignature(header, rawBody, body, { now = Date.now(), maxAgeS = 300
 
 module.exports = {
   BASE, configured, redirectUrl, webhookUrl, authorizeUrl, exchangeCode, refresh, profile, subscribeWebhook, send,
-  validSignature, errorText, TikTokError
+  validSignature, errorText, authEnded, TikTokError
 };

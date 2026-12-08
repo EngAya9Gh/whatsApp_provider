@@ -14,6 +14,7 @@ process.env.APP_URL = 'https://provider.wakeel.cc';
 
 const posts = [];
 let refreshCalls = 0;
+let refreshAnswer = null; // a test's own answer of TikTok to a renewal
 inject('axios', {
   post: async (url, body, opts) => {
     posts.push({ url, body, headers: opts?.headers });
@@ -23,6 +24,7 @@ inject('axios', {
     }
     if (url.endsWith('/tt_user/oauth2/refresh_token/')) {
       refreshCalls++;
+      if (refreshAnswer) return refreshAnswer(body);
       return { data: { code: 0, data: { access_token: 'acc-2', refresh_token: 'ref-2', open_id: 'BIZ1', expires_in: 86400 } } };
     }
     if (url.endsWith('/business/webhook/update/')) return { data: { code: 0, data: { event_type: 'DIRECT_MESSAGE' } } };
@@ -69,6 +71,7 @@ beforeEach(() => {
   received.length = 0;
   autoReplies.length = 0;
   refreshCalls = 0;
+  refreshAnswer = null;
 });
 
 const ttChannel = (over = {}) => ({
@@ -128,6 +131,77 @@ test('the access token is renewed (once, and saved) only when it is about to exp
 
   channels = [ttChannel({ tokenExpiresAt: new Date(0), refreshToken: null })];
   await assert.rejects(tiktokService.accessTokenOf(channels[0]), (e) => e.code === 'RECONNECT');
+});
+
+const { authorizationOf } = require(fromRoot('src/modules/tiktok/tiktok.authorization'));
+const DAY = 24 * 3600e3;
+
+test('connecting keeps when TikTok\'s approval ends; each renewal saves the newest refresh token and uses it next', async () => {
+  channels = [];
+  const state = new URL((await tiktokService.connectUrl('T')).url).searchParams.get('state');
+  await tiktokService.finishConnect('T', { code: 'good', state });
+  const end = new Date(channels[0].settings.refreshExpiresAt).getTime();
+  assert.ok(Math.abs(end - (Date.now() + 31536000e3)) < 60e3, 'refresh_token_expires_in from TikTok');
+
+  // Rotation: TikTok answers each renewal with a new refresh token and voids the one sent
+  let issued = 1;
+  refreshAnswer = (body) => {
+    if (body.refresh_token !== `ref-${issued}`) return { data: { code: 40107, message: 'refresh_token is invalid' } };
+    issued++;
+    return { data: { code: 0, data: { access_token: `acc-${issued}`, refresh_token: `ref-${issued}`, expires_in: 86400, refresh_token_expires_in: 31535000 } } };
+  };
+  channels[0].tokenExpiresAt = new Date(0);
+  assert.strictEqual(await tiktokService.accessTokenOf(channels[0]), 'acc-2');
+  channels[0].tokenExpiresAt = new Date(0);
+  assert.strictEqual(await tiktokService.accessTokenOf(channels[0]), 'acc-3', 'the second renewal sent ref-2, not the voided ref-1');
+  assert.deepStrictEqual([channels[0].refreshToken, channels[0].status, channels[0].settings.reconnect], ['ref-3', 'CONNECTED', undefined]);
+  assert.strictEqual(channels[0].settings.username, 'wakeel.cc', 'the rest of the settings stay');
+});
+
+test('TikTok refusing the renewal: the channel asks to be connected again; a network error or TikTok\'s own trouble does not', async () => {
+  channels = [ttChannel({ tokenExpiresAt: new Date(0), settings: { username: 'shop', refreshExpiresAt: new Date(Date.now() + 200 * DAY).toISOString() } })];
+  const [c] = channels;
+
+  refreshAnswer = () => { throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }); };
+  await assert.rejects(tiktokService.accessTokenOf(c), (e) => e.status === 503 && e.code === 'TIKTOK_UNAVAILABLE');
+  refreshAnswer = () => ({ data: { code: 40100, message: 'Too many requests' } });
+  await assert.rejects(tiktokService.accessTokenOf(c), (e) => e.code === 'TIKTOK_UNAVAILABLE');
+  refreshAnswer = () => ({ data: { code: 50002, message: 'System error' } });
+  await assert.rejects(tiktokService.accessTokenOf(c), (e) => e.code === 'TIKTOK_UNAVAILABLE');
+  assert.strictEqual(authorizationOf(c.settings).state, 'OK', 'nothing marked for a passing problem');
+
+  refreshAnswer = () => ({ data: { code: 40107, message: 'refresh_token is invalid' } });
+  await assert.rejects(tiktokService.accessTokenOf(c), (e) => e.code === 'RECONNECT');
+  assert.deepStrictEqual([authorizationOf(c.settings).state, c.settings.reconnect.reason, c.status, c.refreshToken], ['RECONNECT', 'REFUSED', 'CONNECTED', 'ref-1'],
+    'marked, not cut off: the tokens stay in case the refusal was ours (the app\'s keys)');
+
+  // It was a passing refusal: the next renewal that works clears the mark by itself
+  refreshAnswer = null;
+  assert.strictEqual(await tiktokService.accessTokenOf(c), 'acc-2');
+  assert.deepStrictEqual([authorizationOf(c.settings).state, c.settings.reconnect, c.settings.username], ['OK', undefined, 'shop']);
+});
+
+test('the approval\'s end date passed: connect again, without asking TikTok', async () => {
+  channels = [ttChannel({ tokenExpiresAt: new Date(0), settings: { refreshExpiresAt: new Date(Date.now() - DAY).toISOString() } })];
+  await assert.rejects(tiktokService.accessTokenOf(channels[0]), (e) => e.code === 'RECONNECT');
+  assert.strictEqual(refreshCalls, 0);
+  assert.strictEqual(channels[0].settings.reconnect.reason, 'EXPIRED');
+
+  // Connecting the same TikTok account again clears it, with a new end date
+  const state = new URL((await tiktokService.connectUrl('T')).url).searchParams.get('state');
+  channels[0].tenantId = 'T';
+  await tiktokService.finishConnect('T', { code: 'good', state });
+  assert.strictEqual(channels.length, 1, 'the same channel, its tickets kept');
+  assert.deepStrictEqual([authorizationOf(channels[0].settings).state, channels[0].settings.reconnect, channels[0].refreshToken], ['OK', undefined, 'ref-1']);
+});
+
+test('the dashboard\'s warning: two weeks before the end, then connect again', () => {
+  const now = Date.now();
+  const at = (days) => ({ refreshExpiresAt: new Date(now + days * DAY).toISOString() });
+  assert.deepStrictEqual([authorizationOf(at(100), now).state, authorizationOf(at(15), now).state], ['OK', 'OK']);
+  assert.deepStrictEqual([authorizationOf(at(14), now).state, authorizationOf(at(14), now).daysLeft], ['EXPIRING', 14]);
+  assert.strictEqual(authorizationOf(at(-0.1), now).state, 'RECONNECT');
+  assert.deepStrictEqual(authorizationOf({}, now), { state: 'OK', expiresAt: null, daysLeft: null, reason: null }, 'connected before the end date was kept: known at the next renewal');
 });
 
 const sign = (body, t = Math.floor(Date.now() / 1000), secret = 'tt-secret') => {

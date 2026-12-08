@@ -102,13 +102,16 @@ async function chargeDue(now = new Date()) {
   const paidProviders = PAID_PROVIDERS.filter(p => priceFrom(data, p));
   if (!paidProviders.length) return result;
 
+  // Only channels that work: a disconnected one (kept for its tickets) pays nothing more
   const due = await prisma.whatsAppChannel.findMany({
-    where: { providerType: { in: paidProviders }, OR: [{ paidUntil: null }, { paidUntil: { lte: now } }] },
-    select: { id: true, tenantId: true, providerType: true, name: true, paidUntil: true, billingState: true },
+    where: { providerType: { in: paidProviders }, status: 'CONNECTED', OR: [{ paidUntil: null }, { paidUntil: { lte: now } }] },
+    select: { id: true, tenantId: true, providerType: true, name: true, paidUntil: true, billingState: true, settings: true },
     take: 500
   });
   const tenants = new Map();
   for (const channel of due) {
+    // A TikTok channel whose approval ended does not work either: it pays again once connected again
+    if (require('../tiktok/tiktok.authorization').needsReconnect(channel)) continue;
     try {
       if (!tenants.has(channel.tenantId)) tenants.set(channel.tenantId, await prisma.tenant.findUnique({ where: { id: channel.tenantId }, select: { deductBalance: true } }));
       const out = await chargeChannel(channel, { now, data, tenant: tenants.get(channel.tenantId) });
