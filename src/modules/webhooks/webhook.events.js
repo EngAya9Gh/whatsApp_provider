@@ -181,8 +181,9 @@ function messageSent(tenantId, { channel, thread, chatMessage }) {
         media_url: absoluteUrl(chatMessage.mediaUrl),
         mime_type: chatMessage.mediaMime || null,
         location: locationInfo(chatMessage.location),
-        sent_by: chatMessage.isAutomated ? 'bot' : 'agent',
-        agent: !chatMessage.isAutomated && chatMessage.senderId ? await memberOf(tenantId, chatMessage.senderId) : null,
+        // api: sent with an API key (a partner's bot, the business's own system); bot: Wakeel's automation
+        sent_by: chatMessage.source === 'API' ? 'api' : chatMessage.isAutomated ? 'bot' : 'agent',
+        agent: chatMessage.source !== 'API' && !chatMessage.isAutomated && chatMessage.senderId ? await memberOf(tenantId, chatMessage.senderId) : null,
         timestamp: new Date(chatMessage.createdAt || Date.now()).toISOString()
       }
     };

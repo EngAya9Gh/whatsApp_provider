@@ -11,7 +11,7 @@
               type="text" 
               v-model="searchQuery" 
               @input="onSearch"
-              placeholder="Search phone or name..." 
+              :placeholder="isAr ? 'ابحث بالاسم أو الرقم أو @المستخدم…' : 'Search name, number or @username…'" 
               class="form-control"
             />
           </div>
@@ -62,7 +62,7 @@
             <div class="thread-info">
               <div class="thread-top">
                 <span class="thread-name"><i v-if="threadKind(thread) !== 'META_CLOUD'" :class="kindInfo(threadKind(thread)).icon" class="web-icon" :style="{ color: kindInfo(threadKind(thread)).color }" :title="kindLabel(threadKind(thread), isAr)"></i>{{ thread.contactName || contactSub(thread) }}</span>
-                <span class="thread-time">{{ formatTime(thread.lastMessageAt) }}</span>
+                <span class="thread-time" :title="fullDate(thread.lastMessageAt)">{{ formatListTime(thread.lastMessageAt) }}</span>
               </div>
               <div class="thread-bottom">
                 <span class="thread-phone">{{ contactSub(thread) }}</span>
@@ -98,7 +98,8 @@
               <i class="fas" :class="isAr ? 'fa-arrow-right' : 'fa-arrow-left'"></i>
             </button>
             <div class="thread-avatar">
-              <i class="fas fa-user-circle"></i>
+              <img v-if="selectedThread.contactInfo?.avatarUrl" :src="selectedThread.contactInfo.avatarUrl" class="thread-photo" alt="" referrerpolicy="no-referrer" @error="$event.target.style.display = 'none'" />
+              <i v-else class="fas fa-user-circle"></i>
             </div>
             <div>
               <h3>
@@ -121,6 +122,9 @@
             </div>
           </div>
           <div class="chat-header-actions">
+            <button type="button" class="ticket-btn share-btn" :class="{ 'search-on': chatSearch.open }" @click="toggleChatSearch()" :title="isAr ? 'بحث في رسائل المحادثة' : 'Search this conversation'">
+              <i class="fas fa-magnifying-glass"></i>
+            </button>
             <button v-if="canManageLabels" type="button" class="ticket-btn delete-thread-btn" @click="deleteThread" :title="isAr ? 'حذف المحادثة' : 'Delete conversation'">
               <i class="fas fa-trash"></i>
             </button>
@@ -253,17 +257,61 @@
           <button type="button" class="ai-close" @click="aiSummary = null" :title="isAr ? 'إغلاق' : 'Close'"><i class="fas fa-xmark"></i></button>
         </div>
 
+        <!-- Search inside this conversation (all of it, not only the messages on screen) -->
+        <div v-if="chatSearch.open" class="chat-search">
+          <div class="chat-search-row">
+            <i class="fas fa-magnifying-glass"></i>
+            <input
+              ref="chatSearchInput"
+              v-model="chatSearch.q"
+              dir="auto"
+              :placeholder="isAr ? 'ابحث في رسائل هذه المحادثة…' : 'Search this conversation…'"
+              @input="onChatSearch"
+              @keydown.enter.prevent="stepChatSearch(1)"
+              @keydown.esc="toggleChatSearch(false)"
+            />
+            <span v-if="chatSearch.loading" class="chat-search-count"><i class="fas fa-spinner fa-spin"></i></span>
+            <span v-else-if="chatSearch.q.trim().length >= 2" class="chat-search-count">
+              {{ chatSearch.results.length ? `${Math.max(chatSearch.index, 0) + 1} / ${chatSearch.results.length}${chatSearch.results.length >= 30 ? '+' : ''}` : (isAr ? 'لا نتائج' : 'No results') }}
+            </span>
+            <button type="button" :disabled="!chatSearch.results.length" @click="chatSearch.showList = !chatSearch.showList" :title="isAr ? 'قائمة النتائج' : 'Results list'"><i class="fas fa-list"></i></button>
+            <button type="button" :disabled="!chatSearch.results.length" @click="stepChatSearch(1)" :title="isAr ? 'النتيجة الأقدم' : 'Older match'"><i class="fas fa-chevron-up"></i></button>
+            <button type="button" :disabled="!chatSearch.results.length" @click="stepChatSearch(-1)" :title="isAr ? 'النتيجة الأحدث' : 'Newer match'"><i class="fas fa-chevron-down"></i></button>
+            <button type="button" @click="toggleChatSearch(false)" :title="isAr ? 'إغلاق البحث' : 'Close search'"><i class="fas fa-xmark"></i></button>
+          </div>
+          <div v-if="chatSearch.showList && chatSearch.results.length" class="chat-search-results">
+            <button v-for="(r, i) in chatSearch.results" :key="r.id" type="button" :class="{ active: i === chatSearch.index }" @click="goToSearchResult(i)">
+              <span class="csr-top">
+                <span class="csr-who" :class="r.isInternal ? 'note' : r.direction === 'INBOUND' ? 'in' : 'out'">{{ r.isInternal ? (isAr ? 'ملاحظة للفريق' : 'Team note') : r.direction === 'INBOUND' ? (isAr ? 'العميل' : 'Customer') : (isAr ? 'ردّنا' : 'Our reply') }}</span>
+                <span class="csr-when">{{ fullDate(r.createdAt) }}</span>
+              </span>
+              <span class="csr-text" dir="auto"><template v-for="(part, k) in hlParts(r.snippet)" :key="k"><mark v-if="part.hit" class="search-hit">{{ part.t }}</mark><template v-else>{{ part.t }}</template></template></span>
+            </button>
+          </div>
+        </div>
+
         <div class="chat-messages" ref="messagesContainer">
           <div class="loading-state" v-if="loadingMessages">
             <AppLoader />
           </div>
+
+          <!-- The conversation opens on its latest 100 messages; older ones load on request -->
+          <div v-if="!loadingMessages && loadedPages < totalMessagePages" class="load-older">
+            <button type="button" :disabled="loadingOlder" @click="loadOlderMessages()">
+              <i class="fas" :class="loadingOlder ? 'fa-spinner fa-spin' : 'fa-clock-rotate-left'"></i>
+              {{ isAr ? 'عرض الرسائل الأقدم' : 'Show older messages' }}
+            </button>
+          </div>
           
+          <template v-for="(msg, i) in messages" :key="msg.id">
+          <!-- A new day starts: Today / Yesterday / the date -->
+          <div v-if="showDayDivider(i)" class="day-divider"><span>{{ dayLabel(msg.createdAt) }}</span></div>
           <div 
-            v-for="msg in messages" 
-            :key="msg.id" 
+            :id="`msg-${msg.id}`"
             :class="[
               'message-bubble', 
-              (msg.isInternal || msg.type === 'INTERNAL_NOTE') ? 'internal-note' : (msg.direction === 'OUTBOUND' ? 'outbound' : 'inbound')
+              (msg.isInternal || msg.type === 'INTERNAL_NOTE') ? 'internal-note' : (msg.direction === 'OUTBOUND' ? 'outbound' : 'inbound'),
+              { flash: flashId === msg.id }
             ]"
           >
             <div class="message-content">
@@ -318,8 +366,8 @@
               </div>
 
               <!-- Text Content (buttons and places show their own text) -->
-              <p v-if="msg.interactive?.body && msg.direction === 'OUTBOUND' && !msg.payment" dir="auto" class="msg-lines">{{ msg.interactive.body }}</p>
-              <p v-else-if="msg.content && !msg.payment && !(msg.type === 'LOCATION' && msg.location)" dir="auto" :class="{ 'internal-note-text': msg.isInternal || msg.type === 'INTERNAL_NOTE', 'msg-lines': msg.source === 'PAYMENT' }">{{ msg.content }}</p>
+              <p v-if="msg.interactive?.body && msg.direction === 'OUTBOUND' && !msg.payment" dir="auto" class="msg-lines"><template v-for="(part, k) in hlParts(msg.interactive.body)" :key="k"><mark v-if="part.hit" class="search-hit">{{ part.t }}</mark><template v-else>{{ part.t }}</template></template></p>
+              <p v-else-if="msg.content && !msg.payment && !(msg.type === 'LOCATION' && msg.location)" dir="auto" :class="{ 'internal-note-text': msg.isInternal || msg.type === 'INTERNAL_NOTE', 'msg-lines': msg.source === 'PAYMENT' }"><template v-for="(part, k) in hlParts(msg.content)" :key="k"><mark v-if="part.hit" class="search-hit">{{ part.t }}</mark><template v-else>{{ part.t }}</template></template></p>
               <!-- The buttons the customer sees under the message -->
               <div v-if="msg.direction === 'OUTBOUND' && !msg.payment && (msg.interactive?.options?.length || msg.interactive?.link)" class="msg-buttons">
                 <a v-if="msg.interactive.link" :href="msg.interactive.link.url" target="_blank" rel="noopener" class="msg-button" :title="msg.interactive.link.url">
@@ -336,7 +384,7 @@
               </div>
               
               <div class="message-meta">
-                <span class="message-time">{{ formatTime(msg.createdAt) }}</span>
+                <span class="message-time" :title="fullDate(msg.createdAt)">{{ formatTime(msg.createdAt) }}</span>
                 <!-- Numbers that stay on the WhatsApp Business app: sent from the phone / imported old chat -->
                 <span v-if="msg.source === 'BUSINESS_APP'" class="source-badge" :title="isAr ? 'أُرسلت من تطبيق WhatsApp Business على الجوال' : 'Sent from the WhatsApp Business app on the phone'">
                   <i class="fas fa-mobile-screen-button"></i> {{ isAr ? 'من التطبيق' : 'From the app' }}
@@ -368,12 +416,18 @@
                   <i class="fas fa-lock"></i>
                   <span>خاصة بالفريق</span>
                 </span>
-                <span class="message-status" v-else-if="msg.direction === 'OUTBOUND'">
+                <span class="message-status" v-else-if="msg.direction === 'OUTBOUND'" :title="msg.status === 'FAILED' ? failText(msg) : ''">
                   <i :class="getStatusIcon(msg.status)"></i>
                 </span>
               </div>
+              <!-- Not sent: the platform's reason in plain words -->
+              <div v-if="msg.direction === 'OUTBOUND' && msg.status === 'FAILED' && !msg.isInternal" class="msg-failed">
+                <i class="fas fa-triangle-exclamation"></i>
+                <span><b>{{ isAr ? 'لم تُرسل:' : 'Not sent:' }}</b> {{ failText(msg) }}</span>
+              </div>
             </div>
           </div>
+          </template>
           
           <div v-if="messages.length === 0 && !loadingMessages" class="no-messages">
             <p>No messages yet. Start the conversation!</p>
@@ -1459,6 +1513,7 @@ const selectThread = async (thread) => {
   }
   aiSuggestion.value = null
   aiSummary.value = null
+  if (chatSearch.value.open) toggleChatSearch(false) // a search belongs to the conversation it was typed in
   closeReplyDraft() // a draft belongs to the conversation it was written for
   activeTicket.value = null // Reset so old thread's ticket isn't shown while loading
   thread.unreadCount = 0 // Optimistic update
@@ -1599,14 +1654,31 @@ const fetchMessages = async (threadId, { silent = false } = {}) => {
   if (!silent) {
     loadingMessages.value = true
     messages.value = []
+    loadedPages.value = 1
+    totalMessagePages.value = 1
   }
+  const box = messagesContainer.value
+  const wasAtBottom = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 120
   try {
     const res = await axios.get(`/api/v1/chat/threads/${threadId}/messages`, {
-      params: { limit: 100 }
+      params: { limit: MESSAGE_PAGE }
     })
     if (selectedThread.value?.id !== threadId) return
-    messages.value = res.data.data.messages
-    scrollToBottom()
+    const fresh = res.data.data.messages
+    const pages = res.data.data.pagination?.pages || 1
+    if (silent && loadedPages.value > 1 && fresh.length) {
+      // Keep the older pages the agent opened (or a search jumped to) under the latest messages
+      const ids = new Set(fresh.map(m => m.id))
+      const first = new Date(fresh[0].createdAt)
+      const older = messages.value.filter(m => !m.pending && !ids.has(m.id) && new Date(m.createdAt) < first)
+      messages.value = [...older, ...fresh]
+      totalMessagePages.value = Math.max(pages, loadedPages.value)
+    } else {
+      messages.value = fresh
+      totalMessagePages.value = Math.max(pages, 1)
+    }
+    // A background refresh does not pull the agent away from older messages they are reading
+    if (!silent || wasAtBottom) scrollToBottom()
   } catch (error) {
     console.error('Error fetching messages:', error)
     if (!silent) alert('Failed to load messages.')
@@ -1834,7 +1906,7 @@ const sendMessage = async () => {
     if (!newMessage.value) newMessage.value = text
     if (file && !attachment.value) attachment.value = file
     if (internal) isInternal.value = true
-    alert(error.response?.data?.error?.message || error.response?.data?.message || error.message || 'Failed to send message.')
+    alert(sendErrorText(error.response?.data?.error?.code, error.response?.data?.error?.message || error.response?.data?.message || error.message))
     focusInput()
   } finally {
     if (previewUrl) URL.revokeObjectURL(previewUrl)
@@ -1845,6 +1917,195 @@ const formatTime = (dateStr) => {
   if (!dateStr) return ''
   const date = new Date(dateStr)
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+// ── Dates: Today / Yesterday / the date (Gregorian calendar, Latin digits in Arabic too) ──
+const dateLocale = computed(() => (isAr.value ? 'ar-u-ca-gregory-nu-latn' : 'en-GB'))
+const dayKey = (d) => { const x = new Date(d); return `${x.getFullYear()}-${x.getMonth()}-${x.getDate()}` }
+const daysAgo = (d) => {
+  const today = new Date(); today.setHours(0, 0, 0, 0)
+  const day = new Date(d); day.setHours(0, 0, 0, 0)
+  return Math.round((today - day) / 86400000)
+}
+const otherYear = (d) => new Date(d).getFullYear() !== new Date().getFullYear()
+/** The divider above the first message of each day */
+const dayLabel = (d) => {
+  if (!d) return ''
+  const n = daysAgo(d)
+  if (n === 0) return isAr.value ? 'اليوم' : 'Today'
+  if (n === 1) return isAr.value ? 'أمس' : 'Yesterday'
+  return new Date(d).toLocaleDateString(dateLocale.value, { weekday: 'long', day: 'numeric', month: 'long', ...(otherYear(d) && { year: 'numeric' }) })
+}
+/** Day, date and time, shown on hover and in search results */
+const fullDate = (d) => (d ? new Date(d).toLocaleString(dateLocale.value, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '')
+/** Conversation list: the time today, Yesterday, the weekday this week, else the date */
+const formatListTime = (d) => {
+  if (!d) return ''
+  const n = daysAgo(d)
+  if (n === 0) return formatTime(d)
+  if (n === 1) return isAr.value ? 'أمس' : 'Yesterday'
+  if (n < 7) return new Date(d).toLocaleDateString(dateLocale.value, { weekday: 'long' })
+  return new Date(d).toLocaleDateString(dateLocale.value, { day: 'numeric', month: 'short', ...(otherYear(d) && { year: 'numeric' }) })
+}
+const showDayDivider = (i) => i === 0 || dayKey(messages.value[i].createdAt) !== dayKey(messages.value[i - 1].createdAt)
+
+// ── Why a message was not sent, in plain words (codes from the server; anything else as the platform said it) ──
+const SEND_ERRORS = {
+  SOCIAL_NOT_APPROVED: [
+    'ميتا لم تسمح بهذا الرد بعد: حتى توافق ميتا على صلاحيات رسائل انستغرام وماسنجر لتطبيقنا (مراجعة التطبيق)، يصل الرد فقط إلى الحسابات التي لها دور على التطبيق.',
+    'Meta did not allow this reply yet: until Meta approves Instagram/Messenger messaging for our app (App Review), replies reach only accounts with a role on the app.'
+  ],
+  REPLY_WINDOW_CLOSED: [
+    'انتهت المهلة التي تسمح فيها المنصة بالرد على هذا العميل. تُفتح المحادثة من جديد عندما يكتب العميل.',
+    'The platform\'s reply window for this customer has closed. It opens again when the customer writes.'
+  ],
+  HUMAN_AGENT_REFUSED: [
+    'مرّت أكثر من 24 ساعة على آخر رسالة من العميل، وميتا لم توافق بعد على رد الموظف بعد 24 ساعة (Human Agent).',
+    'More than 24 hours passed since the customer\'s last message, and Meta has not approved replies after 24 hours (Human Agent) yet.'
+  ],
+  SOCIAL_USER_UNAVAILABLE: [
+    'هذا الحساب لا يستقبل الرسائل الآن (حظر الصفحة أو أغلق الرسائل أو حُذف الحساب).',
+    'This account cannot receive messages now (blocked the page, closed messages or was removed).'
+  ],
+  SOCIAL_RECONNECT: [
+    'انتهى ربط الصفحة. أعد ربطها من صفحة «انستغرام وماسنجر وتيك توك».',
+    'The page connection expired. Connect it again from the Instagram, Messenger & TikTok page.'
+  ],
+  RECONNECT: [
+    'تيك توك يطلب ربط الحساب من جديد من صفحة «انستغرام وماسنجر وتيك توك».',
+    'TikTok asks to connect the account again from the Instagram, Messenger & TikTok page.'
+  ]
+}
+const sendErrorText = (code, raw) => {
+  const known = SEND_ERRORS[code]
+  if (known) return isAr.value ? known[0] : known[1]
+  if (code === 'SOCIAL_SEND_FAILED' && raw) return isAr.value ? `رفضت ميتا الرسالة: ${raw}` : `Meta refused the message: ${raw}`
+  return raw || (isAr.value ? 'تعذّر الإرسال' : 'Could not send')
+}
+const failText = (msg) => sendErrorText(msg.errorCode, msg.error)
+
+// ── Older messages: a conversation opens on its latest page; older pages load on request (or for a search) ──
+const MESSAGE_PAGE = 100
+const loadedPages = ref(1)
+const totalMessagePages = ref(1)
+const loadingOlder = ref(false)
+
+const loadOlderMessages = async ({ keepScroll = true } = {}) => {
+  const thread = selectedThread.value
+  if (!thread || loadingOlder.value || loadedPages.value >= totalMessagePages.value) return false
+  loadingOlder.value = true
+  const box = messagesContainer.value
+  const fromBottom = box ? box.scrollHeight - box.scrollTop : 0
+  try {
+    const res = await axios.get(`/api/v1/chat/threads/${thread.id}/messages`, { params: { limit: MESSAGE_PAGE, page: loadedPages.value + 1 } })
+    if (selectedThread.value?.id !== thread.id) return false
+    const have = new Set(messages.value.map(m => m.id))
+    messages.value = [...res.data.data.messages.filter(m => !have.has(m.id)), ...messages.value]
+    loadedPages.value += 1
+    totalMessagePages.value = Math.max(res.data.data.pagination?.pages || 1, loadedPages.value)
+    // Stay on the message the agent was looking at
+    if (keepScroll) nextTick(() => { if (box) box.scrollTop = box.scrollHeight - fromBottom })
+    return true
+  } catch (err) {
+    console.error('Error loading older messages:', err)
+    return false
+  } finally {
+    loadingOlder.value = false
+  }
+}
+
+// ── Search inside the conversation: the server finds matches in all of it; a result loads back to its page ──
+const chatSearch = ref({ open: false, q: '', results: [], index: -1, loading: false, showList: true })
+const chatSearchInput = ref(null)
+const flashId = ref(null)
+let chatSearchTimer = null
+let chatSearchSeq = 0
+
+const toggleChatSearch = (open = !chatSearch.value.open) => {
+  clearTimeout(chatSearchTimer)
+  chatSearchSeq++
+  chatSearch.value = { open, q: '', results: [], index: -1, loading: false, showList: true }
+  if (open) nextTick(() => chatSearchInput.value?.focus())
+}
+
+const runChatSearch = async () => {
+  const thread = selectedThread.value
+  const q = chatSearch.value.q.trim()
+  const seq = ++chatSearchSeq
+  if (!thread || q.length < 2) return
+  try {
+    const res = await axios.get(`/api/v1/chat/threads/${thread.id}/messages/search`, { params: { q } })
+    if (seq !== chatSearchSeq || selectedThread.value?.id !== thread.id) return
+    chatSearch.value.results = res.data.data.results || []
+    chatSearch.value.index = -1
+    chatSearch.value.showList = true
+  } catch (err) {
+    if (seq === chatSearchSeq) chatSearch.value.results = []
+  } finally {
+    if (seq === chatSearchSeq) chatSearch.value.loading = false
+  }
+}
+
+const onChatSearch = () => {
+  clearTimeout(chatSearchTimer)
+  if (chatSearch.value.q.trim().length < 2) {
+    chatSearchSeq++
+    chatSearch.value.results = []
+    chatSearch.value.index = -1
+    chatSearch.value.loading = false
+    return
+  }
+  chatSearch.value.loading = true
+  chatSearchTimer = setTimeout(runChatSearch, 350)
+}
+
+/** Shows a message: loads older pages until it is there, scrolls to it and makes it blink */
+const revealMessage = async (id, page = 1) => {
+  const threadId = selectedThread.value?.id
+  while (!messages.value.some(m => m.id === id) && loadedPages.value < Math.max(page, 1) && loadedPages.value < totalMessagePages.value) {
+    const ok = await loadOlderMessages({ keepScroll: false })
+    if (!ok || selectedThread.value?.id !== threadId) return
+  }
+  await nextTick()
+  const el = document.getElementById(`msg-${id}`)
+  if (!el) return
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  flashId.value = id
+  setTimeout(() => { if (flashId.value === id) flashId.value = null }, 2200)
+}
+
+const goToSearchResult = async (i) => {
+  const r = chatSearch.value.results[i]
+  if (!r) return
+  chatSearch.value.index = i
+  chatSearch.value.showList = false
+  await revealMessage(r.id, r.page)
+}
+
+/** dir +1 = older match, -1 = newer (results come newest first) */
+const stepChatSearch = (dir) => {
+  const n = chatSearch.value.results.length
+  if (!n) return
+  goToSearchResult(Math.min(Math.max(chatSearch.value.index + dir, 0), n - 1))
+}
+
+/** A text in pieces, the searched words marked (rendered as text, never as HTML) */
+const hlParts = (text) => {
+  const s = String(text ?? '')
+  const q = chatSearch.value.open ? chatSearch.value.q.trim() : ''
+  if (q.length < 2) return [{ t: s, hit: false }]
+  const parts = []
+  const lower = s.toLowerCase()
+  const ql = q.toLowerCase()
+  let i = 0
+  while (i < s.length) {
+    const at = lower.indexOf(ql, i)
+    if (at < 0) { parts.push({ t: s.slice(i), hit: false }); break }
+    if (at > i) parts.push({ t: s.slice(i, at), hit: false })
+    parts.push({ t: s.slice(at, at + q.length), hit: true })
+    i = at + q.length
+  }
+  return parts
 }
 
 const getStatusIcon = (status) => {
@@ -3420,4 +3681,118 @@ a.msg-button:hover { background: #fff; }
   .modal-overlay { padding: 0.5rem; }
   .modal-box { border-radius: 18px; max-height: 92dvh; }
 }
+/* ── Days, older messages, search inside the conversation, failed sends ── */
+.day-divider {
+  align-self: center;
+  margin: 6px 0 2px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.day-divider span {
+  display: inline-block;
+  background: #e1f2fb;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 4px 12px;
+  border-radius: 8px;
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.08);
+}
+.load-older { align-self: center; }
+.load-older button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #334155;
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+.load-older button:disabled { opacity: 0.6; cursor: default; }
+.ticket-btn.search-on { background: #fff7ed; border-color: #FF6600; color: #c2410c; }
+.chat-search {
+  border-bottom: 1px solid #e2e8f0;
+  background: white;
+  padding: 8px 14px;
+}
+.chat-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat-search-row > i { color: #94a3b8; }
+.chat-search-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 0.9rem;
+  outline: none;
+}
+.chat-search-row input:focus { border-color: #FF6600; }
+.chat-search-row button {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: none;
+  background: #f1f5f9;
+  color: #334155;
+  cursor: pointer;
+}
+.chat-search-row button:disabled { opacity: 0.4; cursor: default; }
+.chat-search-count { font-size: 0.78rem; color: #64748b; white-space: nowrap; padding: 0 4px; }
+.chat-search-results {
+  margin-top: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.chat-search-results button {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: start;
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+.chat-search-results button:hover,
+.chat-search-results button.active { background: #f8fafc; }
+.csr-top { display: flex; align-items: center; gap: 8px; font-size: 0.72rem; }
+.csr-who { font-weight: 800; }
+.csr-who.in { color: #0f766e; }
+.csr-who.out { color: #c2410c; }
+.csr-who.note { color: #7c3aed; }
+.csr-when { color: #94a3b8; }
+.csr-text { font-size: 0.85rem; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+mark.search-hit { background: #fde68a; color: inherit; border-radius: 3px; padding: 0 1px; }
+.message-bubble.flash { animation: msg-flash 2.2s ease-out; }
+@keyframes msg-flash {
+  0%, 35% { box-shadow: 0 0 0 3px #FF6600; }
+  100% { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1); }
+}
+.msg-failed {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+.msg-failed i { margin-top: 2px; }
+.chat-header .thread-photo { width: 2.5rem; height: 2.5rem; }
 </style>

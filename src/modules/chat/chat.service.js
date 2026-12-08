@@ -118,10 +118,16 @@ class ChatService {
       where.stageId = String(filters.stageId);
     }
     if (search) {
-      const term = escapeRegex(String(search).trim().slice(0, 60));
+      // Name, number, @username (Instagram / TikTok), or what a website visitor typed (phone, email, W- code)
+      const term = escapeRegex(String(search).trim().replace(/^@/, '').slice(0, 60));
+      const like = { $regex: term, $options: 'i' };
       where.$or = [
-        { contactPhone: { $regex: term, $options: 'i' } },
-        { contactName: { $regex: term, $options: 'i' } }
+        { contactPhone: like },
+        { contactName: like },
+        { 'contactInfo.username': like },
+        { 'contactInfo.phone': like },
+        { 'contactInfo.email': like },
+        { 'contactInfo.ref': like }
       ];
     }
     if (filters.access) {
@@ -462,7 +468,7 @@ class ChatService {
         isInternal: payload.isInternal || false,
         senderId: payload.senderId || null,
         isAutomated: !!payload.isAutomated,
-        source: payload.isAutomated && FLOW_SOURCES.includes(payload.source) ? payload.source : null,
+        source: payload.viaApi ? 'API' : (payload.isAutomated && FLOW_SOURCES.includes(payload.source) ? payload.source : null),
         mentions: payload.isInternal && Array.isArray(payload.mentions)
           ? [...new Set(payload.mentions.map(String))].slice(0, 20)
           : []
@@ -490,7 +496,11 @@ class ChatService {
       return msgData;
     } catch (error) {
       logger.error('Error sending chat message:', error);
-      
+      // A reply after 24h needs the app's Human Agent feature at Meta: say so instead of a bare Meta error
+      const failure = sendOpts?.humanAgent
+        ? { status: 400, code: 'HUMAN_AGENT_REFUSED', message: `Meta refused this reply sent after 24 hours (Human Agent): ${error.response?.data?.error?.message || error.message}` }
+        : error;
+
       const failedMessage = await ChatMessage.create({
         threadId: thread._id,
         direction: 'OUTBOUND',
@@ -501,18 +511,16 @@ class ChatService {
         hasMedia: quick ? false : (payload.hasMedia || false),
         mediaUrl: quick ? null : (payload.mediaUrl || null),
         status: 'FAILED',
+        // Why, under the message in Live Chat (the platform's words and our code for them)
+        error: String(require('../meta/meta.errors').metaErrorText(failure) || '').slice(0, 500) || undefined,
+        errorCode: typeof failure?.code === 'string' ? failure.code : undefined,
         ticketId: payload.ticketId || (activeTicket ? activeTicket.id : null)
       });
-      
+
       const failedMsgData = failedMessage.toObject();
       failedMsgData.id = failedMsgData._id.toString();
       socketService.emitToTenant(tenantId, 'new_chat_message', failedMsgData);
-      // A reply after 24h needs the app's Human Agent feature at Meta: say so instead of a bare Meta error
-      if (sendOpts?.humanAgent) {
-        const why = error.response?.data?.error?.message || error.message;
-        throw { status: 400, code: 'HUMAN_AGENT_REFUSED', message: `Meta refused this reply sent after 24 hours (Human Agent): ${why}` };
-      }
-      throw error;
+      throw failure;
     }
   }
 

@@ -43,6 +43,16 @@ const upload = multer({ storage });
 router.get('/threads', chatController.getThreads.bind(chatController));
 router.get('/threads/:threadId', chatController.getThread.bind(chatController));
 router.get('/threads/:threadId/messages', chatController.getMessages.bind(chatController));
+// Search inside the conversation: matching messages with the page each one is on (chat.search.js)
+router.get('/threads/:threadId/messages/search', async (req, res, next) => {
+  try {
+    const data = await require('./chat.search').searchMessages(req.tenant.id, req.params.threadId, req.query.q);
+    res.json({ success: true, data });
+  } catch (error) {
+    if (error.status === 404) return res.status(404).json({ error: { message: error.message } });
+    next(error);
+  }
+});
 // Destructive: owner / settings managers only
 router.delete('/threads/:threadId', requirePermission('can_manage_settings'), chatController.deleteThread.bind(chatController));
 router.put('/threads/:threadId/name', chatController.renameThread.bind(chatController));

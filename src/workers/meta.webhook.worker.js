@@ -187,7 +187,8 @@ async function processStatusUpdate(channelId, tenantId, payload) {
   try {
     await ChatMessage.updateMany(
       chatMessageFilter(wamid, status),
-      { $set: { status: updateData.status || status.toUpperCase() } }
+      // A failed message keeps Meta's reason, shown under it in Live Chat
+      { $set: { status: updateData.status || status.toUpperCase(), ...(updateData.errorMessage && { error: updateData.errorMessage.slice(0, 500) }) } }
     );
   } catch (e) {
     logger.error(`[MetaWebhookWorker] Failed to update Mongoose ChatMessage status:`, e.message);

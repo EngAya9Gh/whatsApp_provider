@@ -118,7 +118,8 @@ class ChatController {
       const message = await chatService.sendMessage(
         req.tenant.id,
         req.params.threadId,
-        { ...req.body, senderId: req.subUser ? req.subUser.id : null, senderKey: memberKey(req) }
+        // viaApi last, so a request body cannot claim it: the message.sent webhook says sent_by "api"
+        { ...req.body, senderId: req.subUser ? req.subUser.id : null, senderKey: memberKey(req), viaApi: !!req.isApiKey }
       );
       res.json({ success: true, data: message });
     } catch (error) {

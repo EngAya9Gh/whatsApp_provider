@@ -6,9 +6,15 @@ const assert = require('node:assert');
 const { inject, fromRoot } = require('./helpers/env');
 
 const posts = [];
+let sendRefusal = null;
 const gets = [];
 inject('axios', {
-  post: async (url, body, opts) => { posts.push({ url, body, params: opts?.params }); return { data: { message_id: 'm.out.1', success: true } }; },
+  post: async (url, body, opts) => {
+    posts.push({ url, body, params: opts?.params });
+    // Meta's refusal of a message, when a test sets one
+    if (url.endsWith('/me/messages') && sendRefusal) throw Object.assign(new Error('Request failed with status code 400'), { response: { status: 400, data: { error: sendRefusal } } });
+    return { data: { message_id: 'm.out.1', success: true } };
+  },
   get: async (url, opts) => {
     gets.push({ url, params: opts?.params });
     if (url.endsWith('/debug_token')) {
@@ -178,4 +184,45 @@ test('a reply after 24h carries Meta\'s HUMAN_AGENT tag; normal replies are RESP
   await sender.sendText(fb, 'fb:9', 'late reply', { humanAgent: true });
   await sender.sendButtons(fb, 'fb:9', 'pick', [{ id: 'a', text: 'A' }], { humanAgent: true });
   assert.deepStrictEqual(posts.map(p => [p.body.messaging_type, p.body.tag]), [['RESPONSE', undefined], ['MESSAGE_TAG', 'HUMAN_AGENT'], ['MESSAGE_TAG', 'HUMAN_AGENT']]);
+});
+
+test('Meta\'s refusal of a reply comes back with its reason and a code, not "status code 400"', async () => {
+  const ig = { id: 'c1', providerType: 'INSTAGRAM', metaAccessToken: 'page-token' };
+  const refused = async (error) => {
+    sendRefusal = error;
+    try {
+      await sender.sendText(ig, 'ig:9', 'hello');
+      return null;
+    } catch (e) {
+      return e;
+    } finally {
+      sendRefusal = null;
+    }
+  };
+  const notApproved = await refused({ code: 10, message: '(#10) Application does not have permission for this action' });
+  assert.deepStrictEqual([notApproved.status, notApproved.code, notApproved.message], [400, 'SOCIAL_NOT_APPROVED', '(#10) Application does not have permission for this action']);
+  assert.strictEqual((await refused({ code: 10, error_subcode: 2534022, message: 'This message is sent outside of allowed window.' })).code, 'REPLY_WINDOW_CLOSED');
+  assert.strictEqual((await refused({ code: 551, message: 'This person isn\'t available right now.' })).code, 'SOCIAL_USER_UNAVAILABLE');
+  assert.strictEqual((await refused({ code: 190, message: 'Error validating access token' })).code, 'SOCIAL_RECONNECT');
+  assert.strictEqual((await refused({ code: 100, message: 'Invalid parameter' })).code, 'SOCIAL_SEND_FAILED');
+});
+
+test('cards, shared posts and reels read as text (with the card\'s picture), not "[template]"', () => {
+  const card = inbound.normalizeEvent({ sender: { id: '42' }, message: { mid: 'm9', attachments: [{ type: 'template', payload: { generic: { elements: [{
+    title: 'استشارة مجانية', subtitle: 'للدراسة في تركيا', image_url: 'https://cdn/card.jpg',
+    default_action: { url: 'https://example.com/a' }, buttons: [{ type: 'web_url', title: 'سجل الآن', url: 'https://example.com/r' }, { type: 'postback', title: 'تواصل معنا' }]
+  }] } } }] } }).message;
+  assert.deepStrictEqual([card.type, card.hasMedia, card.mediaUrl], ['IMAGE', true, 'https://cdn/card.jpg']);
+  assert.strictEqual(card.content, '🗂️ بطاقة\n▪️ استشارة مجانية\nللدراسة في تركيا\n🔗 https://example.com/a\n🔘 سجل الآن: https://example.com/r\n🔘 تواصل معنا');
+  assert.strictEqual(inbound.normalizeEvent({ sender: { id: '42' }, message: { mid: 'm10', attachments: [{ type: 'ig_reel', payload: { title: 'ريل جميل', url: 'https://ig/reel/1' } }] } }).message.content, '🎬 ريل\nريل جميل\nhttps://ig/reel/1');
+  assert.strictEqual(inbound.normalizeEvent({ sender: { id: '42' }, message: { mid: 'm11', attachments: [{ type: 'share', payload: { url: 'https://ig/p/2' } }] } }).message.content, '🔗 منشور مشارك\nhttps://ig/p/2');
+  assert.strictEqual(inbound.normalizeEvent({ sender: { id: '42' }, message: { mid: 'm12', attachments: [{ type: 'mystery', payload: {} }] } }).message.content, '[mystery]');
+});
+
+test('search inside a conversation: a short snippet around the match', () => {
+  const { snippetOf } = require(fromRoot('src/modules/chat/chat.search'));
+  assert.strictEqual(snippetOf('مرحبا كيف الحال', 'كيف'), 'مرحبا كيف الحال');
+  const long = `${'a'.repeat(100)} السعر ${'b'.repeat(100)}`;
+  const s = snippetOf(long, 'السعر');
+  assert.ok(s.startsWith('…') && s.endsWith('…') && s.includes('السعر') && s.length < 110);
 });

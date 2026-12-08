@@ -7,6 +7,41 @@ const graph = require('./social.graph');
 
 const PREFIX = { MESSENGER: 'fb:', INSTAGRAM: 'ig:' };
 const MEDIA = { image: 'IMAGE', video: 'VIDEO', audio: 'AUDIO', file: 'DOCUMENT' };
+const lines = (...parts) => parts.flat().filter(Boolean).join('\n');
+
+/**
+ * What a card, shared post, reel or link looks like as text in Live Chat. A "template" is a card (or a
+ * carousel of cards) that another business's tool sent, or a product: title, text, link and its buttons.
+ * → { text, imageUrl }
+ */
+function describeAttachment(attachment) {
+  const p = attachment.payload || {};
+  switch (attachment.type) {
+    case 'template': {
+      const elements = p.generic?.elements || p.product?.elements || p.elements || [];
+      const cards = elements.slice(0, 5).map(el => lines(
+        el.title && `▪️ ${el.title}`,
+        el.subtitle,
+        el.default_action?.url && `🔗 ${el.default_action.url}`,
+        (el.buttons || []).map(b => `🔘 ${b.title}${b.url ? `: ${b.url}` : ''}`)
+      ));
+      const text = cards.length ? lines(p.product ? '🛍️ منتج' : '🗂️ بطاقة', cards) : lines(p.text, (p.buttons || []).map(b => `🔘 ${b.title}`)) || '🗂️ بطاقة';
+      return { text, imageUrl: elements[0]?.image_url || null };
+    }
+    case 'share':
+    case 'ig_post':
+      return { text: lines('🔗 منشور مشارك', p.title, p.url) };
+    case 'reel':
+    case 'ig_reel':
+      return { text: lines('🎬 ريل', p.title, p.url) };
+    case 'fallback':
+      return { text: lines('🔗', p.title, p.url) };
+    case 'location':
+      return { text: lines('📍 موقع', p.coordinates && `https://maps.google.com/?q=${p.coordinates.lat},${p.coordinates.long}`) };
+    default:
+      return { text: p.url ? `🔗 ${p.url}` : `[${attachment.type}]` };
+  }
+}
 
 /**
  * One messaging event → { kind: 'message', customerId, message } or { kind: 'skip' }.
@@ -39,8 +74,14 @@ function normalizeEvent(event) {
     } else if (attachment.type === 'story_mention') {
       out.content = [`📣 ذكرك في ستوري`, url].filter(Boolean).join('\n');
     } else {
-      // A shared post or reel, a location…: show what it is, with its link
-      out.content = [out.content, url ? `🔗 ${url}` : `[${attachment.type}]`].filter(Boolean).join('\n');
+      // A card, shared post or reel, a location…: show what it is, with its link (and a card's picture)
+      const d = describeAttachment(attachment);
+      out.content = lines(out.content, d.text);
+      if (d.imageUrl) {
+        out.type = 'IMAGE';
+        out.hasMedia = true;
+        out.mediaUrl = d.imageUrl;
+      }
     }
   }
   if (m.reply_to?.story) out.content = [`↩️ رد على ستوري`, m.reply_to.story.url, out.content].filter(Boolean).join('\n');
@@ -98,4 +139,4 @@ async function mayRetryProfile(channelId, address) {
   }
 }
 
-module.exports = { normalizeEvent, processEntry, PREFIX };
+module.exports = { normalizeEvent, describeAttachment, processEntry, PREFIX };

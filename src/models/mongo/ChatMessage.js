@@ -8,7 +8,11 @@ const ChatMessageSchema = new mongoose.Schema({
   hasMedia: { type: Boolean, default: false },
   mediaUrl: { type: String },
   mediaMime: { type: String },
-  status: { type: String }, 
+  status: { type: String },
+  // Why an outbound message FAILED: the platform's words (error) and our code for it (errorCode, e.g.
+  // SOCIAL_NOT_APPROVED, REPLY_WINDOW_CLOSED), shown under the message in Live Chat
+  error: { type: String, default: undefined },
+  errorCode: { type: String, default: undefined },
   metaMessageId: { type: String, index: true },
   ticketId: { type: String, index: true },
   isInternal: { type: Boolean, default: false },
@@ -21,7 +25,8 @@ const ChatMessageSchema = new mongoose.Schema({
   // 'STANDBY' / 'META_AI' = Meta Business Agent. WhatsApp flows: 'FLOW' (a step's message),
   // 'FLOW_AI' (the AI agent step's reply), 'FLOW_HANDOFF' (team note: the flow handed the chat to a person,
   // which is when the team's response time starts). 'CAMPAIGN' = a campaign message, added to the
-  // conversation when the customer replied (campaignName says which campaign)
+  // conversation when the customer replied (campaignName says which campaign). 'API' = a reply sent with an
+  // API key (POST /api/v1/chat/threads/{id}/messages), e.g. a partner's bot
   source: { type: String, default: null },
   campaignName: { type: String, default: null },
   // Buttons of a message the customer can tap, for channels that draw them (the website widget):

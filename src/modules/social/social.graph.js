@@ -89,13 +89,39 @@ async function profile(channel, customerId) {
  * window is a RESPONSE; a person's reply after it carries the HUMAN_AGENT tag (Meta: up to 7 days, needs
  * the app's Human Agent feature).
  */
-async function send(channel, recipientId, message, { humanAgent = false } = {}) {
-  const kind = humanAgent ? { messaging_type: 'MESSAGE_TAG', tag: 'HUMAN_AGENT' } : { messaging_type: 'RESPONSE' };
-  const res = await axios.post(`${GRAPH}/me/messages`, { recipient: { id: recipientId }, ...kind, message }, {
-    params: { access_token: channel.metaAccessToken },
-    timeout: 20000
-  });
-  return res.data;
+/**
+ * Meta's refusal of a message → { status, code, message, error } with Meta's own words, so Live Chat can say
+ * why instead of "Request failed with status code 400":
+ *   SOCIAL_NOT_APPROVED     the app may reply only to people with a role on it until App Review grants
+ *                           Advanced Access to pages_messaging / instagram_manage_messages
+ *   REPLY_WINDOW_CLOSED     outside the 24h window
+ *   SOCIAL_USER_UNAVAILABLE the person cannot receive messages (blocked the page, account gone…)
+ *   SOCIAL_RECONNECT        the page token no longer works: connect the page again
+ *   SOCIAL_SEND_FAILED      anything else
+ */
+function sendError(err) {
+  const e = err?.response?.data?.error;
+  if (!e) return err;
+  const text = String(e.message || '');
+  let code = 'SOCIAL_SEND_FAILED';
+  if (e.code === 190) code = 'SOCIAL_RECONNECT';
+  else if (/outside of allowed window/i.test(text) || [2018278, 2534022].includes(e.error_subcode)) code = 'REPLY_WINDOW_CLOSED';
+  else if (e.code === 551 || [2018001, 2018108, 2534014].includes(e.error_subcode)) code = 'SOCIAL_USER_UNAVAILABLE';
+  else if ([3, 10, 200].includes(e.code) || /permission|capability|advanced access/i.test(text)) code = 'SOCIAL_NOT_APPROVED';
+  return { status: 400, code, message: text || 'Meta refused the message', error: e };
 }
 
-module.exports = { GRAPH, exchangeCode, checkUserToken, longLived, listPages, subscribePage, unsubscribePage, profile, send };
+async function send(channel, recipientId, message, { humanAgent = false } = {}) {
+  const kind = humanAgent ? { messaging_type: 'MESSAGE_TAG', tag: 'HUMAN_AGENT' } : { messaging_type: 'RESPONSE' };
+  try {
+    const res = await axios.post(`${GRAPH}/me/messages`, { recipient: { id: recipientId }, ...kind, message }, {
+      params: { access_token: channel.metaAccessToken },
+      timeout: 20000
+    });
+    return res.data;
+  } catch (err) {
+    throw sendError(err);
+  }
+}
+
+module.exports = { GRAPH, exchangeCode, checkUserToken, longLived, listPages, subscribePage, unsubscribePage, profile, send, sendError };

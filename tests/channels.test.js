@@ -57,7 +57,12 @@ inject(fromRoot('src/modules/workforce/hours.service'), { sendAwayMessageIfClose
 inject(fromRoot('src/services/socket.service'), { emitToTenant() {} });
 inject(fromRoot('src/utils/keyLock'), { withLock: async (key, fn) => fn() });
 const socialSends = [];
-const socialCall = (name) => async (...args) => { socialSends.push({ name, opts: args[args.length - 1] }); return { messages: [{ id: `mid.${name}` }] }; };
+let socialFailure = null; // what the Instagram / Messenger sender throws, when set
+const socialCall = (name) => async (...args) => {
+  if (socialFailure) throw socialFailure;
+  socialSends.push({ name, opts: args[args.length - 1] });
+  return { messages: [{ id: `mid.${name}` }] };
+};
 inject(fromRoot('src/modules/social/social.sender'), {
   sendText: socialCall('text'), sendMedia: socialCall('media'), sendButtons: socialCall('buttons'), sendList: socialCall('list'), sendLinkButton: socialCall('link')
 });
@@ -70,6 +75,7 @@ beforeEach(() => {
   messages = [];
   calls.meta = []; calls.billing = []; calls.crm = []; calls.contacts = 0;
   socialSends.length = 0;
+  socialFailure = null;
 });
 
 const visitor = { address: 'web:0123456789abcdef01234567', name: 'سارة', phone: null, info: { phone: '966500000001', pageUrl: 'https://shop.com/p/1', ref: 'W-012345' } };
@@ -168,4 +174,22 @@ test('a Messenger reply after 24h goes out with the Human Agent tag; after 7 day
   await chatService.sendMessage('T', threadId, { content: 'team note', type: 'text', senderId: 'A1', isInternal: true });
   assert.strictEqual(socialSends.length, 2, 'refused replies and notes send nothing');
   assert.deepStrictEqual(calls.meta, [], 'nothing went to WhatsApp');
+});
+
+test('a reply Meta refuses is kept as FAILED with the reason, and the agent gets the same reason', async () => {
+  const customer = { address: 'fb:123', name: 'Sara', phone: null, info: {} };
+  await chatService.receiveMessage('T', 'fb', customer, { id: 'mid.in1', type: 'TEXT', content: 'hi' });
+  const threadId = threads[0]._id.toString();
+
+  socialFailure = { status: 400, code: 'SOCIAL_NOT_APPROVED', message: '(#10) Application does not have permission for this action', error: { code: 10, message: '(#10) Application does not have permission for this action' } };
+  await assert.rejects(chatService.sendMessage('T', threadId, { content: 'hello', type: 'text', senderId: 'A1' }), (e) => e.code === 'SOCIAL_NOT_APPROVED' && e.status === 400);
+  const failed = messages[messages.length - 1];
+  assert.deepStrictEqual([failed.status, failed.errorCode, failed.content], ['FAILED', 'SOCIAL_NOT_APPROVED', 'hello']);
+  assert.match(failed.error, /does not have permission/);
+
+  // After 24h (Human Agent) Meta's refusal is explained as that
+  threads[0].lastInboundAt = new Date(Date.now() - 3 * DAY);
+  socialFailure = { status: 400, code: 'SOCIAL_SEND_FAILED', message: "(#100) Cannot tag messages with 'HUMAN_AGENT' without prior approval", error: { code: 100, message: "(#100) Cannot tag messages with 'HUMAN_AGENT' without prior approval" } };
+  await assert.rejects(chatService.sendMessage('T', threadId, { content: 'later', type: 'text', senderId: 'A1' }), (e) => e.code === 'HUMAN_AGENT_REFUSED' && /HUMAN_AGENT/.test(e.message));
+  assert.strictEqual(messages[messages.length - 1].errorCode, 'HUMAN_AGENT_REFUSED');
 });

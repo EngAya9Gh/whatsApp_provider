@@ -303,6 +303,18 @@ test('message.sent from any channel: a WhatsApp reply too', { skip }, async () =
   assert.deepStrictEqual(evt.data.contact, { address: '966500000090', phone: '966500000090', name: 'Sara', user_id: null });
   assert.deepStrictEqual([evt.data.message.text, evt.data.message.sent_by, evt.data.message.agent], ['أهلاً', 'agent', null]);
   assert.match(evt.data.message.external_id, /^w\d+/);
+
+  // Through the route: a reply sent with an API key (a partner's bot) says so; a dashboard request cannot claim it
+  const chatController = require(fromRoot('src/modules/chat/chat.controller'));
+  const reply = (req) => new Promise((resolve, reject) => chatController.sendMessage(
+    { tenant: { id: T }, params: { threadId: String(thread._id) }, subUser: null, isSubUser: false, ...req },
+    { json: resolve }, reject));
+  await reply({ isApiKey: true, body: { content: 'موعدك غداً 10 صباحاً', type: 'text' } });
+  let sent = await lastEvent(all.id, 'message.sent');
+  assert.deepStrictEqual([sent.data.message.text, sent.data.message.sent_by, sent.data.message.agent], ['موعدك غداً 10 صباحاً', 'api', null]);
+  await reply({ isApiKey: false, body: { content: 'من اللوحة', type: 'text', viaApi: true } });
+  sent = await lastEvent(all.id, 'message.sent');
+  assert.deepStrictEqual([sent.data.message.text, sent.data.message.sent_by], ['من اللوحة', 'agent']);
 });
 
 test('message.received from a WhatsApp QR number: no conversation id, groups / own / reactions left out', { skip }, async () => {

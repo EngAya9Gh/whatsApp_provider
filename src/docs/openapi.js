@@ -299,6 +299,20 @@ the bot answer first and hand over with \`POST /api/v1/tickets/{id}/assign\`. Tu
 replies (flows, auto replies, AI agent) on the channels your bot answers, so that only one of them replies;
 \`data.flow_handled\` is true when a Wakeel flow already answered a message.
 
+**Example: a bot and a CRM on the same account.** Each registers its own endpoint, with its own secret and
+events. The bot: \`message.received\`, \`conversation.assigned\`, \`conversation.unassigned\`, \`conversation.closed\`,
+\`conversation.reopened\`. The CRM: \`message.received\`, \`message.sent\`, \`message.status\`, \`conversation.opened\`,
+\`conversation.assigned\`, \`conversation.closed\`, \`conversation.reopened\`, \`conversation.rated\`, \`conversation.summarized\`.
+
+| What happens | The bot | The CRM |
+|---|---|---|
+| A customer writes for the first time | \`message.received\` with \`assignee\` null: answers with \`POST /api/v1/chat/threads/{thread_id}/messages\` | \`conversation.opened\`: creates its record keyed on \`data.ticket.id\`; \`message.received\`: adds it to the customer's timeline |
+| The bot's answer goes out | nothing | \`message.sent\`, then \`message.status\` \`delivered\` and \`read\` |
+| The customer asks for a person | calls \`POST /api/v1/tickets/{ticket_id}/assign\`; \`conversation.assigned\`: stops answering | \`conversation.assigned\`: shows who handles it |
+| The person answers and closes | \`conversation.closed\`: may answer this customer again | \`message.sent\`, \`conversation.closed\`, then \`conversation.summarized\` a few seconds later |
+| The customer rates the service | nothing (the rating is not a message) | \`conversation.rated\` |
+| The customer writes again soon after | \`message.received\` | \`conversation.reopened\` and \`message.received\` |
+
 Not sent as \`message.received\`: answers to Wakeel's rating request (they come as \`conversation.rated\`), messages Meta's own AI agent
 answers (standby), WhatsApp QR groups and status updates.
 `;
@@ -794,7 +808,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
           flow_handled: false
         }),
       'message.sent': signedEvent('message.sent', 'A message went to the customer (any channel)',
-        'A message saved in a Live Chat conversation and sent to the customer: a person\'s reply (`sent_by: agent`, `agent` is who), or a flow step, an automatic reply, the rating request (`sent_by: bot`). Team notes and messages that failed are not sent. For an **API channel** this is how the reply reaches your product: show `message` to `contact.user_id`. `options` are buttons the customer may tap: send the chosen one back with `interactive_id`.',
+        'A message saved in a Live Chat conversation and sent to the customer: a person\'s reply (`sent_by: agent`, `agent` is who; null for the account owner), a reply sent with an API key, such as a partner\'s bot (`sent_by: api`), or a flow step, an automatic reply, the rating request (`sent_by: bot`). Team notes and messages that failed are not sent. For an **API channel** this is how the reply reaches your product: show `message` to `contact.user_id`. `options` are buttons the customer may tap: send the chosen one back with `interactive_id`.',
         'MessageSentData', {
           thread_id: '674a1f2c3d4e5f6789012345',
           ticket_id: '9b2f4c6e-1a3d-4e5f-8a7b-6c5d4e3f2a1b',
@@ -1139,7 +1153,7 @@ function buildSpec(serverUrl = 'http://localhost:3000') {
                 media_url: { type: ['string', 'null'], description: 'Full URL of the file; send your API key (Authorization: Bearer) to download it' },
                 mime_type: { type: ['string', 'null'] },
                 location: { type: ['object', 'null'], properties: { latitude: { type: 'number' }, longitude: { type: 'number' }, name: { type: ['string', 'null'] }, address: { type: ['string', 'null'] } } },
-                sent_by: { type: 'string', enum: ['agent', 'bot'], description: 'agent = a person wrote it; bot = a flow, an automatic reply, the AI agent' },
+                sent_by: { type: 'string', enum: ['agent', 'api', 'bot'], description: 'agent = a person wrote it; api = sent with an API key (a partner\'s bot, your own system); bot = a flow, an automatic reply, the AI agent' },
                 agent: { ...ref('WebhookPerson'), description: 'The person who wrote it (null for the account owner and for bot messages)' },
                 timestamp: DATE
               }
