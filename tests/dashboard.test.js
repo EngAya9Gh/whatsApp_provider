@@ -133,6 +133,8 @@ test('conversations: new ones by channel, customer messages, waiting for a perso
   assert.strictEqual(c.daily.length >= 7, true);
   assert.strictEqual(c.daily.reduce((s, d) => s + d.inbound, 0), 3);
   assert.strictEqual(c.daily.reduce((s, d) => s + d.outbound, 0), 4);
+  // The daily sending average: the chart's sent over the 7 days
+  assert.deepStrictEqual([c.perDay.days, c.perDay.avgSent], [7, 0.6]);
 });
 
 test('payments: what was paid in the gateway\'s mode and currency, the open links; the wallet: spending less refunds', { skip }, async () => {
@@ -187,4 +189,20 @@ test('no QR number yet: whoever may use every number is shown where to link one'
 test('an unknown period falls back to 7 days', { skip }, async () => {
   assert.strictEqual((await overview(T, { days: 5, member: owner })).period.days, 7);
   assert.strictEqual((await overview(T, { days: '30', member: owner })).period.days, 30);
+});
+
+test('picked days: one row per local day of the account, the average over those days, a bad range refused', { skip }, async () => {
+  const { localDate, addDays } = require(fromRoot('src/utils/zonedDay'));
+  const today = localDate('Asia/Riyadh'); // no timezone saved: the default
+  const week = await overview(T, { from: addDays(today, -6), to: today, member: owner });
+  assert.deepStrictEqual([week.period.days, week.period.from, week.period.to], [7, addDays(today, -6), today]);
+  assert.deepStrictEqual(week.conversations.daily.map(d => d.date), Array.from({ length: 7 }, (_, i) => addDays(today, i - 6)));
+  const sent = week.conversations.daily.reduce((s, d) => s + d.outbound, 0);
+  assert.strictEqual(week.conversations.perDay.avgSent, Math.round((sent / 7) * 10) / 10);
+
+  const longAgo = await overview(T, { from: addDays(today, -200), to: addDays(today, -100), member: owner });
+  assert.deepStrictEqual([longAgo.conversations.new, longAgo.conversations.perDay.avgSent, longAgo.conversations.perDay.peak], [0, 0, null]);
+  assert.strictEqual(longAgo.payments.openLinks, 1, 'links open now, whatever the period');
+
+  await assert.rejects(overview(T, { from: addDays(today, 1), to: addDays(today, 1), member: owner }), (e) => e.status === 400);
 });

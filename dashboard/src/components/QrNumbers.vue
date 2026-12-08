@@ -59,6 +59,9 @@
           <span>{{ isAr ? 'يعمل عليه:' : 'Works on it:' }} {{ workers(n) || (isAr ? 'كل الموظفين (غير مخصص)' : 'everyone (not given out)') }}</span>
         </div>
 
+        <p v-if="n.error === 'BANNED'" class="qn-note bad">
+          {{ isAr ? 'حظر واتساب هذا الرقم، فأُلغي ربطه وأُوقفت حملاته. يمكن الاعتراض على الحظر من تطبيق واتساب على الجوال، ثم ربط الرقم من جديد.' : 'WhatsApp banned this number, so it was unlinked and its campaigns were stopped. The ban can be appealed from the WhatsApp app on the phone; then link the number again.' }}
+        </p>
         <p v-if="n.error === 'ALREADY_LINKED'" class="qn-note bad">
           {{ isAr ? 'الجوال الذي مسحت به الرمز مربوط مسبقاً على رقم آخر في حسابك، لذلك أُلغي ربطه هنا. امسح بجوال آخر.' : 'The phone you scanned is already linked on another of your numbers, so it was unlinked here. Scan with another phone.' }}
         </p>

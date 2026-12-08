@@ -7,6 +7,16 @@ const logger = require('../../utils/logger');
 const { generateWAMessageFromContent, proto, prepareWAMessageMedia } = require('@whiskeysockets/baileys');
 
 const prisma = require('../../config/prisma');
+const qrPacer = require('./qr.pacer');
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** The CRM hears about the contact a message went to */
+function syncClient(tenantId, phone) {
+  try {
+    require('../webhook/webhook.service').dispatchClientSync(tenantId, phone);
+  } catch (e) {}
+}
 
 function formatPhoneOrGroup(phone) {
   if (!phone) return phone;
@@ -21,18 +31,45 @@ function formatPhoneOrGroup(phone) {
 }
 
 class WhatsAppService {
+  /** The number a call is about: the named number of this company, or its default number (null: none) */
+  async _numberId(tenantId, channelId = null) {
+    if (!channelId) return (await qrNumbers.defaultNumber(tenantId))?.id || null;
+    const id = String(channelId);
+    const owner = sessionManager.tenantOf(id) || (await qrNumbers.get(tenantId, id).catch(() => null))?.tenantId;
+    if (owner !== tenantId) throw { status: 404, message: 'QR number not found' };
+    return id;
+  }
+
   /** The number's socket: the named number of this company, or its default number */
   async _sock(tenantId, channelId = null) {
-    let id = channelId ? String(channelId) : null;
-    if (id) {
-      const owner = sessionManager.tenantOf(id) || (await qrNumbers.get(tenantId, id).catch(() => null))?.tenantId;
-      if (owner !== tenantId) throw { status: 404, message: 'QR number not found' };
-    } else {
-      id = (await qrNumbers.defaultNumber(tenantId))?.id || null;
-    }
+    const id = await this._numberId(tenantId, channelId);
     const sock = id ? sessionManager.getSession(id) : null;
     if (!sock) throw { status: 400, message: 'WhatsApp session is not connected' };
     return sock;
+  }
+
+  /**
+   * One message from the number, in its turn (qr.pacer.js: one at a time, a random gap apart, a daily limit),
+   * after "typing…" for `typing` ms. send(sock, jid) sends it and returns the result.
+   */
+  async _send(tenantId, channelId, phone, typing, send) {
+    const id = await this._numberId(tenantId, channelId);
+    if (!id || !sessionManager.getSession(id)) throw { status: 400, message: 'WhatsApp session is not connected' };
+    const jid = formatPhoneOrGroup(phone);
+    return qrPacer.run(id, async () => {
+      // The socket of now: the number may have reconnected while the message waited its turn
+      const sock = sessionManager.getSession(id);
+      if (!sock) throw { status: 400, message: 'WhatsApp session is not connected' };
+      try {
+        await sock.presenceSubscribe(jid);
+        await sock.sendPresenceUpdate('composing', jid);
+        await sleep(typing);
+        await sock.sendPresenceUpdate('paused', jid);
+      } catch (err) {
+        logger.warn(`[WhatsApp QR] "Typing" was not shown on number ${id}: ${err.message}`);
+      }
+      return send(sock, jid);
+    });
   }
 
   /**
@@ -93,203 +130,148 @@ class WhatsAppService {
   }
 
   async sendTextMessage(tenantId, phone, text, channelId = null) {
-    const sock = await this._sock(tenantId, channelId);
-
-    const formattedPhone = formatPhoneOrGroup(phone);
-
-    try {
-      // Small delay to simulate human typing and prevent bans
-      await sock.presenceSubscribe(formattedPhone);
-      await sock.sendPresenceUpdate('composing', formattedPhone);
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      await sock.sendPresenceUpdate('paused', formattedPhone);
-
-      const result = await sock.sendMessage(formattedPhone, { text });
-      
+    const result = await this._send(tenantId, channelId, phone, qrPacer.typingMs(text), async (sock, jid) => {
       try {
-        const webhookService = require('../webhook/webhook.service');
-        webhookService.dispatchClientSync(tenantId, phone);
-      } catch(e) {}
-      
-      return result;
-    } catch (error) {
-      logger.error(`Failed to send message for tenant ${tenantId}`, error);
-      throw { status: 500, message: 'Failed to send message via WhatsApp' };
-    }
+        return await sock.sendMessage(jid, { text });
+      } catch (error) {
+        logger.error(`Failed to send message for tenant ${tenantId}`, error);
+        throw { status: 500, message: 'Failed to send message via WhatsApp' };
+      }
+    });
+    syncClient(tenantId, phone);
+    return result;
   }
 
   async sendMediaMessage(tenantId, phone, type, url, caption, mimetype, fileName, channelId = null) {
-    const sock = await this._sock(tenantId, channelId);
+    let messagePayload;
+    if (type === 'image') {
+      messagePayload = {
+        image: Buffer.isBuffer(url) ? url : { url },
+        caption: caption || ''
+      };
+      if (mimetype) messagePayload.mimetype = mimetype;
+    } else if (type === 'pdf') {
+      messagePayload = {
+        document: Buffer.isBuffer(url) ? url : { url },
+        mimetype: mimetype || 'application/pdf',
+        fileName: fileName || 'document.pdf',
+        caption: caption || ''
+      };
+    } else {
+      throw { status: 500, message: 'Failed to send media via WhatsApp: Unsupported media type' };
+    }
 
-    const formattedPhone = formatPhoneOrGroup(phone);
-
-    try {
-      await sock.presenceSubscribe(formattedPhone);
-      await sock.sendPresenceUpdate('composing', formattedPhone);
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      await sock.sendPresenceUpdate('paused', formattedPhone);
-
-      let messagePayload = {};
-      if (type === 'image') {
-        messagePayload = { 
-          image: Buffer.isBuffer(url) ? url : { url }, 
-          caption: caption || '' 
-        };
-        if (mimetype) messagePayload.mimetype = mimetype;
-      } else if (type === 'pdf') {
-        messagePayload = { 
-          document: Buffer.isBuffer(url) ? url : { url }, 
-          mimetype: mimetype || 'application/pdf', 
-          fileName: fileName || 'document.pdf', 
-          caption: caption || '' 
-        };
-      } else {
-        throw new Error('Unsupported media type');
-      }
-
-      const result = await sock.sendMessage(formattedPhone, messagePayload);
+    const result = await this._send(tenantId, channelId, phone, qrPacer.typingMs(caption), async (sock, jid) => {
       try {
-        const webhookService = require('../webhook/webhook.service');
-        webhookService.dispatchClientSync(tenantId, phone);
-      } catch(e) {}
-      return result;
-    } catch (error) {
-      logger.error(`Failed to send media for tenant ${tenantId}: ${error.message || error}`);
-      throw { status: 500, message: `Failed to send media via WhatsApp: ${error.message || error}` };
-    }
+        return await sock.sendMessage(jid, messagePayload);
+      } catch (error) {
+        logger.error(`Failed to send media for tenant ${tenantId}: ${error.message || error}`);
+        throw { status: 500, message: `Failed to send media via WhatsApp: ${error.message || error}` };
+      }
+    });
+    syncClient(tenantId, phone);
+    return result;
   }
+
   async sendButtons(tenantId, phone, text, buttons, imageBuffer, channelId = null) {
-    const sock = await this._sock(tenantId, channelId);
-
-    const formattedPhone = formatPhoneOrGroup(phone);
-
-    try {
-      await sock.presenceSubscribe(formattedPhone);
-      await sock.sendPresenceUpdate('composing', formattedPhone);
-      await new Promise(resolve => setTimeout(resolve, 1200));
-      await sock.sendPresenceUpdate('paused', formattedPhone);
-
-      const templateButtons = buttons.map((btn, i) => {
-        if (btn.type === 'url' || btn.url) {
-          return { index: i + 1, urlButton: { displayText: btn.text, url: btn.url } };
-        }
-        return { index: i + 1, quickReplyButton: { displayText: btn.text, id: btn.id || `btn_${i}` } };
-      });
-
-      let imageMessage;
-      if (imageBuffer) {
-        const media = await prepareWAMessageMedia({ image: imageBuffer }, { upload: sock.waUploadToServer });
-        imageMessage = media.imageMessage;
+    const templateButtons = buttons.map((btn, i) => {
+      if (btn.type === 'url' || btn.url) {
+        return { index: i + 1, urlButton: { displayText: btn.text, url: btn.url } };
       }
+      return { index: i + 1, quickReplyButton: { displayText: btn.text, id: btn.id || `btn_${i}` } };
+    });
 
-      const templateMessage = {
-        hydratedTemplate: {
-          hydratedContentText: text || ' ',
-          hydratedFooterText: ' ',
-          hydratedButtons: templateButtons
+    return this._send(tenantId, channelId, phone, qrPacer.typingMs(text), async (sock, jid) => {
+      try {
+        let imageMessage;
+        if (imageBuffer) {
+          const media = await prepareWAMessageMedia({ image: imageBuffer }, { upload: sock.waUploadToServer });
+          imageMessage = media.imageMessage;
         }
-      };
-      
-      if (imageMessage) {
-        templateMessage.hydratedTemplate.imageMessage = imageMessage;
+
+        const templateMessage = {
+          hydratedTemplate: {
+            hydratedContentText: text || ' ',
+            hydratedFooterText: ' ',
+            hydratedButtons: templateButtons
+          }
+        };
+        if (imageMessage) {
+          templateMessage.hydratedTemplate.imageMessage = imageMessage;
+        }
+
+        const waMsg = generateWAMessageFromContent(jid, { templateMessage }, { userJid: sock.user.id });
+        return await sock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+      } catch (error) {
+        logger.error(`Failed to send buttons message for tenant ${tenantId}: ${error.message}`);
+        throw { status: 500, message: `Failed to send buttons message: ${error.message}` };
       }
-
-      const messageContent = {
-        templateMessage
-      };
-
-      const waMsg = generateWAMessageFromContent(formattedPhone, messageContent, { userJid: sock.user.id });
-      const result = await sock.relayMessage(formattedPhone, waMsg.message, { messageId: waMsg.key.id });
-
-      return result;
-    } catch (error) {
-      logger.error(`Failed to send buttons message for tenant ${tenantId}: ${error.message}`);
-      throw { status: 500, message: `Failed to send buttons message: ${error.message}` };
-    }
+    });
   }
 
   async sendList(tenantId, phone, title, body, buttonText, sections, channelId = null) {
-    const sock = await this._sock(tenantId, channelId);
+    const listSections = sections.map((sec) => ({
+      title: sec.title,
+      rows: sec.rows.map(r => ({
+        id: r.rowId || r.id || `row_${Date.now()}_${Math.random()}`,
+        title: r.title,
+        description: r.description || ''
+      }))
+    }));
 
-    const formattedPhone = formatPhoneOrGroup(phone);
-
-    try {
-      await sock.presenceSubscribe(formattedPhone);
-      await sock.sendPresenceUpdate('composing', formattedPhone);
-      await new Promise(resolve => setTimeout(resolve, 1200));
-      await sock.sendPresenceUpdate('paused', formattedPhone);
-
-      const listSections = sections.map((sec) => ({
-        title: sec.title,
-        rows: sec.rows.map(r => ({
-          id: r.rowId || r.id || `row_${Date.now()}_${Math.random()}`,
-          title: r.title,
-          description: r.description || ''
-        }))
-      }));
-
-      const messageContent = {
-        viewOnceMessage: {
-          message: {
-            messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
-            interactiveMessage: proto.Message.InteractiveMessage.create({
-              body: proto.Message.InteractiveMessage.Body.create({ text: body || ' ' }),
-              footer: proto.Message.InteractiveMessage.Footer.create({ text: ' ' }),
-              header: proto.Message.InteractiveMessage.Header.create({ title: title || ' ', subtitle: ' ', hasMediaAttachment: false }),
-              nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({
-                buttons: [
-                  {
-                    name: "single_select",
-                    buttonParamsJson: JSON.stringify({
-                      title: buttonText || "Options",
-                      sections: listSections
-                    })
-                  }
-                ]
-              })
+    const messageContent = {
+      viewOnceMessage: {
+        message: {
+          messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+          interactiveMessage: proto.Message.InteractiveMessage.create({
+            body: proto.Message.InteractiveMessage.Body.create({ text: body || ' ' }),
+            footer: proto.Message.InteractiveMessage.Footer.create({ text: ' ' }),
+            header: proto.Message.InteractiveMessage.Header.create({ title: title || ' ', subtitle: ' ', hasMediaAttachment: false }),
+            nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({
+              buttons: [
+                {
+                  name: "single_select",
+                  buttonParamsJson: JSON.stringify({
+                    title: buttonText || "Options",
+                    sections: listSections
+                  })
+                }
+              ]
             })
-          }
+          })
         }
-      };
+      }
+    };
 
-      const waMsg = generateWAMessageFromContent(formattedPhone, messageContent, { userJid: sock.user.id });
-      const result = await sock.relayMessage(formattedPhone, waMsg.message, { messageId: waMsg.key.id });
-
-      return result;
-    } catch (error) {
-      logger.error(`Failed to send list message for tenant ${tenantId}: ${error.message}`);
-      throw { status: 500, message: `Failed to send list message: ${error.message}` };
-    }
+    return this._send(tenantId, channelId, phone, qrPacer.typingMs(body), async (sock, jid) => {
+      try {
+        const waMsg = generateWAMessageFromContent(jid, messageContent, { userJid: sock.user.id });
+        return await sock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+      } catch (error) {
+        logger.error(`Failed to send list message for tenant ${tenantId}: ${error.message}`);
+        throw { status: 500, message: `Failed to send list message: ${error.message}` };
+      }
+    });
   }
 
   async sendLocation(tenantId, phone, latitude, longitude, name, address, channelId = null) {
-    const sock = await this._sock(tenantId, channelId);
-
-    const formattedPhone = formatPhoneOrGroup(phone);
-
-    try {
-      await sock.presenceSubscribe(formattedPhone);
-      await sock.sendPresenceUpdate('composing', formattedPhone);
-      await new Promise(resolve => setTimeout(resolve, 800));
-      await sock.sendPresenceUpdate('paused', formattedPhone);
-
-      const result = await sock.sendMessage(formattedPhone, {
-        location: {
-          degreesLatitude: parseFloat(latitude),
-          degreesLongitude: parseFloat(longitude),
-          name: name || '',
-          address: address || ''
-        }
-      });
+    const result = await this._send(tenantId, channelId, phone, qrPacer.typingMs(name), async (sock, jid) => {
       try {
-        const webhookService = require('../webhook/webhook.service');
-        webhookService.dispatchClientSync(tenantId, phone);
-      } catch(e) {}
-      return result;
-    } catch (error) {
-      logger.error(`Failed to send location for tenant ${tenantId}: ${error.message}`);
-      throw { status: 500, message: `Failed to send location: ${error.message}` };
-    }
+        return await sock.sendMessage(jid, {
+          location: {
+            degreesLatitude: parseFloat(latitude),
+            degreesLongitude: parseFloat(longitude),
+            name: name || '',
+            address: address || ''
+          }
+        });
+      } catch (error) {
+        logger.error(`Failed to send location for tenant ${tenantId}: ${error.message}`);
+        throw { status: 500, message: `Failed to send location: ${error.message}` };
+      }
+    });
+    syncClient(tenantId, phone);
+    return result;
   }
 }
 

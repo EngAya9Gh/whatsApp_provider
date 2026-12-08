@@ -1,7 +1,8 @@
-// The home page (dashboard/src/views/Dashboard.vue): how the business is doing over the last 7 / 30 / 90 days,
-// across every channel, in a few numbers that each lead to the page with the details (Live Chat, the Meta /
-// QR / ticket analytics, Payments, Billing, the connection pages). Only counts of what happened: nothing is
-// estimated, and what another page already details (message categories, delivery rates) stays there.
+// The home page (dashboard/src/views/Dashboard.vue): how the business is doing over the last 7 / 30 / 90 days, or
+// the days a person picks, across every channel, in a few numbers that each lead to the page with the details
+// (Live Chat, the Meta / QR / ticket analytics, Payments, Billing, the connection pages). Only counts of what
+// happened: nothing is estimated, and what another page already details (message categories, delivery rates)
+// stays there.
 //
 // What a person sees follows their permissions: the conversations need can_view_analytics and stay on the
 // numbers they may use (channels/channel.access), payments need can_manage_settings (as the Payments page),
@@ -15,7 +16,8 @@ const entitlementService = require('../../services/entitlement.service');
 const shiftService = require('../workforce/shift.service');
 const { LIVE_CHAT_PROVIDERS } = require('../channels/channel.kinds');
 const { CHANNEL_TYPES } = require('../webhooks/webhook.events');
-const { responseTimes, dateKeys } = require('../analytics/analytics.service');
+const { responseTimes, keysOf, perDayOf } = require('../analytics/analytics.service');
+const { dayRange } = require('../../utils/zonedDay');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PERIODS = [7, 30, 90];
@@ -127,7 +129,7 @@ async function conversationsOf(tenantId, rows, period, timezone, channelIds) {
     take: MAX_ROWS
   });
 
-  const days = Object.fromEntries(dateKeys(timezone, start, end).map(date => [date, { date, inbound: 0, outbound: 0 }]));
+  const days = Object.fromEntries(keysOf(period, timezone).map(date => [date, { date, inbound: 0, outbound: 0 }]));
   const count = (list, key) => {
     for (const m of list) {
       const day = days[shiftService.localClock(timezone, m.createdAt).date];
@@ -139,6 +141,7 @@ async function conversationsOf(tenantId, rows, period, timezone, channelIds) {
   count(apiLogs, 'outbound');
 
   const customerMessages = inPeriod(inbound).length;
+  const daily = Object.values(days);
   return {
     hasLiveChat: liveRows.length > 0,
     new: newThreads.length,
@@ -150,7 +153,9 @@ async function conversationsOf(tenantId, rows, period, timezone, channelIds) {
     awaitingReply: [...waiting.values()].filter(at => between(at, start, end)).length,
     avgReplyMinutes: minutes(reply),
     avgReplyChange: change(reply, prevReply),
-    daily: Object.values(days)
+    // "Sent" on this page is the chart's: the rows add up to it
+    perDay: perDayOf(daily.reduce((sum, d) => sum + d.outbound, 0), daily.map(d => ({ date: d.date, sent: d.outbound })), period.days),
+    daily
   };
 }
 
@@ -166,7 +171,8 @@ async function paymentsOf(tenantId, { start, end, prevStart }) {
   const [cur, prev, open] = await Promise.all([
     paidBetween(start, end),
     paidBetween(prevStart, start),
-    PaymentLink.countDocuments({ tenantId, live, status: { $in: OPEN_LINK }, expiresAt: { $gt: end } })
+    // Open now, whatever the period (a period picked in the past ends before today)
+    PaymentLink.countDocuments({ tenantId, live, status: { $in: OPEN_LINK }, expiresAt: { $gt: new Date() } })
   ]);
   const currency = gw.currency || 'SAR';
   const main = cur.find(r => r._id === currency) || { total: 0, count: 0 };
@@ -203,10 +209,10 @@ async function walletOf(tenantId, tenant, { start, end, prevStart }) {
 
 /**
  * The home page's numbers.
+ * days: 7 / 30 / 90, or from / to: whole local days ("YYYY-MM-DD", both included; see utils/zonedDay dayRange)
  * member: { isOwner, perms (sub-user permissions), channelIds (null = every number) }
  */
-async function overview(tenantId, { days, member = {} } = {}) {
-  const period = periodOf(days);
+async function overview(tenantId, { days, from, to, member = {} } = {}) {
   const { isOwner = true, perms = {}, channelIds = null } = member;
   const can = (permission) => isOwner || !!perms[permission];
 
@@ -220,6 +226,8 @@ async function overview(tenantId, { days, member = {} } = {}) {
       orderBy: { createdAt: 'asc' }
     })
   ]);
+  // Picked days are the account's local days (its timezone)
+  const period = dayRange({ from, to }, timezone) || periodOf(days);
   const hasQr = QR_FEATURES.some(f => features.includes(f));
   const hasMeta = META_FEATURES.some(f => features.includes(f));
   const analytics = can('can_view_analytics');
@@ -231,7 +239,10 @@ async function overview(tenantId, { days, member = {} } = {}) {
   ]);
 
   return {
-    period: { days: period.days, start: period.start, end: period.end, timezone, presets: PERIODS },
+    period: {
+      days: period.days, start: period.start, end: period.end, timezone, presets: PERIODS,
+      ...(period.custom && { from: period.from, to: period.to })
+    },
     channels: channelList(rows, tenant, { hasQr, allChannels: !channelIds }),
     conversations,
     payments,

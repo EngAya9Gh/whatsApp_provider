@@ -9,6 +9,10 @@ const logger = require('../../utils/logger');
 
 const QUEUE_NAME = 'wa-session-rpc';
 const TIMEOUT_MS = Number(process.env.QR_SESSION_RPC_TIMEOUT_MS || 60000);
+// Calls at once in the sessions process. A send spends most of its time waiting for its number's turn
+// (qr.pacer.js), so many can wait without work; too few and one busy number would hold up the linking
+// and the messages of every other number.
+const CONCURRENCY = Number(process.env.QR_SESSION_RPC_CONCURRENCY || 100);
 
 let queue = null;
 let events = null;
@@ -69,10 +73,12 @@ function startWorker(target) {
     } catch (err) {
       return {
         ok: false,
-        error: err && err.status ? { status: err.status, message: err.message } : { status: 500, message: (err && err.message) || String(err) }
+        error: err && err.status
+          ? { status: err.status, message: err.message, ...(err.code && { code: err.code }) }
+          : { status: 500, message: (err && err.message) || String(err) }
       };
     }
-  }, { connection: bullConnection, concurrency: 20 });
+  }, { connection: bullConnection, concurrency: CONCURRENCY });
   worker.on('error', (err) => logger.error(`[SessionRpc] worker error: ${err.message}`));
   logger.info('[SessionRpc] Answering the api\'s calls on the WhatsApp QR sessions');
   return worker;

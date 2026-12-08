@@ -8,6 +8,7 @@ const socketService = require('../../services/socket.service');
 
 const prisma = require('../../config/prisma');
 const qrNumbers = require('./qr.numbers');
+const qrPacer = require('./qr.pacer');
 // One folder per QR number: sessions/<channel id> (accounts from before several numbers had sessions/<tenant id>,
 // moved by migrateLegacySessions)
 const SESSIONS_DIR = process.env.WA_SESSIONS_DIR || path.join(__dirname, '../../../sessions');
@@ -25,6 +26,12 @@ if (!fs.existsSync(SESSIONS_DIR)) {
 const WA_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
 const CONNECTION_FAILURE = 405;
 const waVersion = { value: null, at: 0 };
+// A keyword auto-reply goes once to the same chat for the same rule within this time: two bots answering each
+// other, or a customer repeating the keyword, must not turn into a stream of messages from the number
+const AUTO_REPLY_COOLDOWN_MS = Number(process.env.QR_AUTOREPLY_COOLDOWN_MS || 60000);
+// Chats that are not one person: groups, status updates, broadcast lists, channels. No auto-replies there.
+const NOT_A_PERSON = /@(g\.us|broadcast|newsletter)$/;
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const withTimeout = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(null), ms))]);
 
 async function currentWaVersion({ refresh = false } = {}) {
@@ -57,6 +64,7 @@ class SessionManager {
     this.qrs = new Map(); // channelId -> latest qr
     this.reconnectAttempts = new Map(); // channelId -> attempt count
     this.tenants = new Map(); // channelId -> tenantId of a session held here
+    this.autoReplied = new Map(); // "channel|chat|rule" -> when that auto-reply went (AUTO_REPLY_COOLDOWN_MS)
     // Dashboard events (the QR, connection status, button replies) go through socket.service: this
     // process's Socket.io server, or Redis when the sessions run in their own process (PROCESS_ROLE=sessions)
     this.io = { to: (room) => ({ emit: (event, data) => socketService.emitToRoom(room, event, data) }) };
@@ -94,6 +102,37 @@ class SessionManager {
       }).catch(err => logger.error(`[WhatsApp QR] Could not save the state of number ${channelId}: ${err.message}`));
     }
     await qrNumbers.summarize(tenantId).catch(() => {});
+  }
+
+  /**
+   * The daily limit of a number grows over the first two weeks of a newly linked phone (qr.pacer.js). Kept in
+   * the number's settings: linkedPhone, linkedAt (null: the phone was already working on this number before
+   * the warm-up existed, so it gets the full limit).
+   */
+  async _warmUp(channelId, phone) {
+    const row = await this._channel(channelId).catch(() => null);
+    if (!row) return;
+    const s = qrNumbers.settingsOf(row);
+    let linkedAt = s.linkedAt || null;
+    if (s.linkedPhone !== phone) {
+      const known = !s.linkedPhone && row.phoneNumber === phone;
+      linkedAt = known ? null : new Date().toISOString();
+      await qrNumbers.patchSettings(row.id, { linkedPhone: phone, linkedAt })
+        .catch(err => logger.warn(`[WhatsApp QR] Warm-up of number ${channelId} not saved: ${err.message}`));
+    }
+    qrPacer.setLinkedAt(channelId, linkedAt);
+  }
+
+  /** May this rule auto-reply in this chat now? (once per AUTO_REPLY_COOLDOWN_MS) */
+  _mayAutoReply(channelId, chatJid, ruleId) {
+    const key = `${channelId}|${chatJid}|${ruleId}`;
+    const now = Date.now();
+    if (now - (this.autoReplied.get(key) || 0) < AUTO_REPLY_COOLDOWN_MS) return false;
+    if (this.autoReplied.size > 5000) {
+      for (const [k, at] of this.autoReplied) if (now - at >= AUTO_REPLY_COOLDOWN_MS) this.autoReplied.delete(k);
+    }
+    this.autoReplied.set(key, now);
+    return true;
   }
 
   _trash(sessionPath, label) {
@@ -344,8 +383,10 @@ class SessionManager {
               orderBy: { id: 'desc' }
             });
 
-            const rules = await prisma.autoResponder.findMany({
-              where: { tenantId, isActive: true }
+            // The QR bot's rules only (rules of Meta numbers have a channel), and only in a chat with one person
+            const chatJid = msg.key.remoteJid || '';
+            const rules = NOT_A_PERSON.test(chatJid) ? [] : await prisma.autoResponder.findMany({
+              where: { tenantId, isActive: true, channelId: null }
             });
 
             const applicableRules = rules.filter(rule => {
@@ -402,12 +443,21 @@ class SessionManager {
                   };
                 }
                 
-                if (Object.keys(payload).length > 0) {
-                  await sock.sendMessage(msg.key.remoteJid, payload);
-                  try {
-                    const webhookService = require('../webhook/webhook.service');
-                    webhookService.dispatchClientSync(tenantId, senderPhone);
-                  } catch(e) {}
+                if (Object.keys(payload).length > 0 && this._mayAutoReply(channelId, chatJid, rule.id)) {
+                  // In the number's turn like every other message it sends (qr.pacer.js), after "typing…". Not
+                  // awaited: a long line must not hold up the messages that arrive after this one.
+                  qrPacer.run(channelId, async () => {
+                    const live = this.sessions.get(channelId);
+                    if (!live) throw new Error('the number is not connected');
+                    await live.sendPresenceUpdate('composing', chatJid).catch(() => {});
+                    await sleep(qrPacer.typingMs(payload.text || payload.caption || ''));
+                    await live.sendPresenceUpdate('paused', chatJid).catch(() => {});
+                    return live.sendMessage(chatJid, payload);
+                  }).then(() => {
+                    try {
+                      require('../webhook/webhook.service').dispatchClientSync(tenantId, senderPhone);
+                    } catch (e) {}
+                  }).catch(err => logger.warn(`[AutoResponder] Reply to ${senderPhone} on number ${channelId} not sent: ${err.message}`));
                 }
                 break; // Stop after first match
               }
@@ -433,7 +483,9 @@ class SessionManager {
       if (connection === 'close') {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const isLoggedOut = (lastDisconnect?.error instanceof Boom) ? statusCode === DisconnectReason.loggedOut : false;
-        const shouldReconnect = !isLoggedOut;
+        // 403: WhatsApp banned the phone. Reconnecting cannot help (and keeps knocking from a banned number)
+        const isBanned = statusCode === DisconnectReason.forbidden;
+        const shouldReconnect = !isLoggedOut && !isBanned;
 
         logger.warn(`Number ${channelId} (tenant ${tenantId}) connection closed. StatusCode: ${statusCode} | Error: ${lastDisconnect?.error?.message} | Reconnecting: ${shouldReconnect}`);
         // Refused for an outdated version: ask for the current one before the next attempt
@@ -458,6 +510,13 @@ class SessionManager {
           }
 
           setTimeout(() => this.createSession(channelId).catch(err => logger.warn(`[WhatsApp QR] Number ${channelId} not reconnected: ${err.message}`)), 3000);
+        } else if (isBanned) {
+          logger.error(`Number ${channelId} (tenant ${tenantId}) was banned by WhatsApp (403). Its campaigns are stopped.`);
+          this._trash(sessionPath, 'banned_');
+          await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED', error: 'BANNED' });
+          this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED', error: 'BANNED' }, linkingBy);
+          await require('../campaign/campaign.service').stopNumberCampaigns(tenantId, channelId)
+            .catch(err => logger.error(`[WhatsApp QR] Campaigns of banned number ${channelId} not stopped: ${err.message}`));
         } else {
           // Logged out from the phone
           logger.info(`Number ${channelId} (tenant ${tenantId}) logged out.`);
@@ -486,6 +545,7 @@ class SessionManager {
         }
 
         logger.info(`Number ${channelId} (tenant ${tenantId}) connected successfully!`);
+        await this._warmUp(channelId, phone);
         await this._setStatus(tenantId, channelId, { status: 'CONNECTED', phone, error: null });
         this._notify(tenantId, channelId, 'status', { status: 'CONNECTED', phone }, linkingBy);
       }

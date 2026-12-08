@@ -9,6 +9,7 @@ const shiftService = require('../workforce/shift.service');
 const { localClock } = require('../workforce/shift.service');
 const chatStageService = require('../chat/chat.stage.service');
 const billingService = require('../billing/billing.service');
+const { dayRange } = require('../../utils/zonedDay');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Safety cap on rows pulled into memory for one report
@@ -23,6 +24,15 @@ function buildRange(days) {
   const prevStart = new Date(start.getTime() - n * DAY_MS);
   return { days: n, start, end, prevStart };
 }
+
+/** The period of a report: whole local days a person picked (from / to), else the last `days` days */
+const rangeOf = ({ days, from, to }, timezone) => dayRange({ from, to }, timezone) || buildRange(days);
+
+/** What the response says about its period (a picked one also gives its first and last day) */
+const rangeInfo = (range, timezone) => ({
+  days: range.days, start: range.start, end: range.end, timezone,
+  ...(range.custom && { from: range.from, to: range.to })
+});
 
 const between = (date, from, to) => !!date && date >= from && date < to;
 const avg = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
@@ -48,6 +58,19 @@ function dateKeys(timezone, start, end) {
     if (!keys.includes(key)) keys.push(key);
   }
   return keys;
+}
+
+/** The days of a picked period are exactly its dates; a preset covers the part-days at both ends too */
+const keysOf = (range, timezone) => range.dates || dateKeys(timezone, range.start, range.end);
+
+/**
+ * The daily sending average of a period: what the page counts as sent, divided by the days of the period (a
+ * picked period counts its calendar days, a preset its n), and the busiest of the daily rows.
+ * rows: [{ date, sent }]
+ */
+function perDayOf(totalSent, rows, days) {
+  const peak = rows.reduce((best, r) => (r.sent > (best ? best.sent : 0) ? r : best), null);
+  return { days, avgSent: round(totalSent / days), peak: peak ? { date: peak.date, sent: peak.sent } : null };
 }
 
 const emptyHeatmap = () => Array.from({ length: 7 }, () => Array(24).fill(0));
@@ -107,11 +130,11 @@ class AnalyticsService {
   // ═══════════════════════════════════════════════════════════
   // Meta (Cloud API) analytics: conversations, tickets, team, stages
   // ═══════════════════════════════════════════════════════════
-  async getMetaAnalytics(tenantId, { days, channelId, allowedIds = null } = {}) {
+  async getMetaAnalytics(tenantId, { days, from, to, channelId, allowedIds = null } = {}) {
     assertAllowed(channelId, allowedIds);
-    const range = buildRange(days);
-    const { start, end, prevStart } = range;
     const timezone = await shiftService.getTimezone(tenantId);
+    const range = rangeOf({ days, from, to }, timezone);
+    const { start, end, prevStart } = range;
 
     const metaChannels = await prisma.whatsAppChannel.findMany({
       where: { tenantId, providerType: 'META_CLOUD', ...(allowedIds && { id: { in: allowedIds.map(String) } }) },
@@ -155,7 +178,7 @@ class AnalyticsService {
     const prevNewConv = threads.filter(t => between(t.createdAt, prevStart, start)).length;
 
     // Daily series & heatmap (tenant timezone)
-    const keys = dateKeys(timezone, start, end);
+    const keys = keysOf(range, timezone);
     const daily = Object.fromEntries(keys.map(k => [k, { date: k, inbound: 0, outbound: 0 }]));
     const heatmap = emptyHeatmap();
     for (const m of curIn) {
@@ -341,7 +364,7 @@ class AnalyticsService {
       .catch(err => ({ available: false, reason: 'META_ERROR', message: err.message }));
 
     return {
-      range: { days: range.days, start, end, timezone },
+      range: rangeInfo(range, timezone),
       channels: metaChannels,
       metaReported,
       coverage: {
@@ -381,6 +404,10 @@ class AnalyticsService {
         change: delta(totalSent, prevTotalSent),
         bySource: sources
       },
+      // The daily rows leave campaigns out (they count by the campaign's creation, not by the day each message went
+      // out), so they add up to less than the "Messages sent" total: the average divides that total, and the
+      // busiest day comes from the rows
+      perDay: perDayOf(totalSent, keys.map(k => ({ date: k, sent: daily[k].outbound })), range.days),
       daily: keys.map(k => daily[k]),
       heatmap,
       tickets: {
@@ -426,11 +453,11 @@ class AnalyticsService {
    * first reply  ready → the first reply a person wrote to the customer
    * Times in minutes with two decimals, so the dashboard can show seconds.
    */
-  async getTicketAnalytics(tenantId, { days, channelId, allowedIds = null } = {}) {
+  async getTicketAnalytics(tenantId, { days, from, to, channelId, allowedIds = null } = {}) {
     assertAllowed(channelId, allowedIds);
-    const range = buildRange(days);
-    const { start, end, prevStart } = range;
     const timezone = await shiftService.getTimezone(tenantId);
+    const range = rangeOf({ days, from, to }, timezone);
+    const { start, end, prevStart } = range;
 
     const channels = await prisma.whatsAppChannel.findMany({
       where: { tenantId, providerType: { in: LIVE_CHAT_PROVIDERS }, ...(allowedIds && { id: { in: allowedIds.map(String) } }) },
@@ -522,7 +549,7 @@ class AnalyticsService {
       return acc;
     }, {})).map(([id, count]) => ({ id, name: id === 'none' ? null : categoryName[id], count })).sort((a, b) => b.count - a.count);
 
-    const keys = dateKeys(timezone, start, end);
+    const keys = keysOf(range, timezone);
     const daily = Object.fromEntries(keys.map(k => [k, { date: k, opened: 0, closed: 0 }]));
     for (const t of tickets) {
       if (between(t.createdAt, start, end)) { const k = localClock(timezone, t.createdAt).date; if (daily[k]) daily[k].opened++; }
@@ -530,7 +557,7 @@ class AnalyticsService {
     }
 
     return {
-      range: { days: range.days, start, end },
+      range: rangeInfo(range, timezone),
       channels,
       summary: {
         ...cur,
@@ -563,10 +590,10 @@ class AnalyticsService {
    * limited to some numbers may see (null = every number). Messages and campaigns from before numbers were kept
    * apart have no number: they count for the oldest number (qr.numbers analyticsScope).
    */
-  async getQrAnalytics(tenantId, { days, channelId = null, allowedIds = null } = {}) {
-    const range = buildRange(days);
-    const { start, end, prevStart } = range;
+  async getQrAnalytics(tenantId, { days, from, to, channelId = null, allowedIds = null } = {}) {
     const timezone = await shiftService.getTimezone(tenantId);
+    const range = rangeOf({ days, from, to }, timezone);
+    const { start, end, prevStart } = range;
     const qrNumbers = require('../whatsapp/qr.numbers');
     const { ids, includeUnnumbered } = await qrNumbers.analyticsScope(tenantId, { channelId, allowedIds });
     const numbered = (extra = []) => [{ channelId: { in: ids } }, ...extra];
@@ -588,7 +615,7 @@ class AnalyticsService {
     const curFailed = cur.filter(l => l.status === 'FAILED').length;
     const prevSent = prev.filter(isSent).length;
 
-    const keys = dateKeys(timezone, start, end);
+    const keys = keysOf(range, timezone);
     const daily = Object.fromEntries(keys.map(k => [k, { date: k, sent: 0, failed: 0 }]));
     const heatmap = emptyHeatmap();
     for (const l of cur) {
@@ -643,7 +670,7 @@ class AnalyticsService {
     const one = channelId ? baileysChannels.find(c => c.id === String(channelId)) : null;
 
     return {
-      range: { days: range.days, start, end, timezone },
+      range: rangeInfo(range, timezone),
       truncated: logs.length >= MAX_ROWS,
       channelId: channelId ? String(channelId) : null,
       connection: {
@@ -665,6 +692,9 @@ class AnalyticsService {
         recipients: new Set(cur.map(l => l.phone)).size,
         byType: ['OTP', 'CUSTOM', 'INTERACTIVE'].map(type => ({ type, count: cur.filter(l => l.messageType === type).length }))
       },
+      // The rows count every send that did not fail, a queued one too; the average divides the "Sent" total
+      // (QR sends are logged once sent or failed, so the two agree in practice)
+      perDay: perDayOf(curSent, keys.map(k => ({ date: k, sent: daily[k].sent })), range.days),
       daily: keys.map(k => daily[k]),
       heatmap,
       topErrors: Object.entries(errorCounts).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([reason, count]) => ({ reason, count })),
@@ -684,3 +714,5 @@ module.exports = new AnalyticsService();
 module.exports.responseTimes = responseTimes;
 module.exports.ticketTiming = { pickupMs, firstReplyMs, openMs };
 module.exports.dateKeys = dateKeys;
+module.exports.keysOf = keysOf;
+module.exports.perDayOf = perDayOf;

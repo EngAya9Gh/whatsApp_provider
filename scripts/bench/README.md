@@ -27,7 +27,21 @@ one customer are handled one at a time, so more customers = more parallel work).
 
 ## 2. A big inbox (`seed-inbox.js` + `inbox-explain.js`)
 
-`seed-inbox.js` fills a conversations database with many conversations and messages for one account.
+`seed-inbox.js` fills a conversations database with many conversations and messages for one account, shaped
+like the real data: a customer is their phone number, with one conversation per business number they write to
+(`CHANNELS`, comma-separated, default `CHANNEL_ID`; with several, `SHARED` = 15% of customers write to two),
+and in it one request (ticket) after another over the last `DAYS` days (default 90). Requests read like real
+support chats (Arabic questions, agents' and the bot's replies, photos, voice notes, read ticks, reply delays).
+The same `SEED` gives the same data, so it also serves as sample data to look at or build reports from. It
+refuses a database that holds other accounts' conversations (a real one).
+
+Size = `THREADS` conversations × `REQUESTS` requests on average (many customers write once or twice, a few far
+more often; exact in total) × `MESSAGES` messages per request:
+
+| Run | Customers | Conversations | Requests | Messages | Disk |
+|---|---|---|---|---|---|
+| defaults (`THREADS=100000 REQUESTS=1 MESSAGES=5`), the inbox measurement | 100,000 | 100,000 | 100,000 | 500,000 | ~300 MB |
+| `THREADS=200 REQUESTS=3 CHANNELS=bench-1,bench-2,bench-3`, sample for reports | 174 | 200 | 600 | 3,000 | ~2 MB |
 `inbox-explain.js` then asks MongoDB how it ran the two inbox queries (list newest first, one
 conversation's messages): the index it used, how many documents it read to return 50, and the time.
 With `--create-indexes` it first creates the indexes of `src/models/mongo`, so you can see before/after.
@@ -42,15 +56,26 @@ MONGO_URI=mongodb://127.0.0.1:27017/wakeel_bench TENANT_ID=bench node scripts/be
 
 ## 3. The website widget (`widget-load.js`)
 
-Many visitors chatting on a website widget at once, the way `widget.js` does it: each writes one message,
-then asks for new messages every 3 s while the chat window is open (15 s while closed). The script signs its
-visitors itself, so it needs the server's `JWT_SECRET` (a test server only).
+Many visitors chatting on a website widget at once, the way `widget.js` does it, while the team replies to
+random open chats (`REPLIES_PER_SECOND`, default 5). Each visitor writes one message, then waits for news:
+
+- `MODE=long` (today's widget): an open chat keeps one request waiting on the server for up to 25 s and gets
+  the next message the moment it is saved; a closed chat asks every 15 s.
+- `MODE=short` (the widget before long polling): an open chat asks every 3 s, a closed one every 15 s.
+
+It reports how long a team reply takes to reach the visitor's screen, how many requests per second the
+server took, and how fast it answered. The script signs its visitors and the team itself, so it needs the
+server's `JWT_SECRET` (a test server only) and the widget's account (`TENANT_ID`, with Live Chat in its plan).
 
 ```bash
 BASE_URL=http://localhost:3000 WIDGET_ID=<id of a test widget> SECRET=<JWT_SECRET of that server> \
-VISITORS=300 OPEN_SHARE=1 SECONDS=60 \
+TENANT_ID=<the widget's account> MODE=long VISITORS=300 OPEN_SHARE=1 SECONDS=60 \
 node scripts/bench/widget-load.js
 ```
+
+Use a fresh test account for each big run: every new conversation opens a ticket, and the next ticket number
+is read with a scan of all of the account's tickets (`tickets.service.js` `_nextNumber`), so an account with
+thousands of tickets from earlier runs slows the first messages down.
 
 ## Measured on 2026-11-28 (a laptop: Docker MongoDB 7, MySQL 8, Redis 7; one api + one worker process)
 
@@ -90,3 +115,21 @@ Website widget (`widget-load.js`, one api process, every visitor with the chat w
 Each poll is cheap (indexed, 1–7 ms), but every open window is a request every 3 s: one api process runs out
 of CPU near 900 requests/s (about 3,000 open windows), and the first to suffer are new conversations. Pushing
 new messages to the widget (server-sent events) instead of polling removes that cost.
+
+## Measured on 2026-12-08: the widget with long polling (same laptop, one api process)
+
+The team replies 5 times a second to random open chats; every visitor has the chat window open. CPU is the
+CPU time the api process used after all visitors had joined, divided by the time passed.
+
+| Open chat windows | Widget | "New messages?" requests/s | Team reply reaches the visitor (p50 / p95 / max) | api CPU |
+|---|---|---|---|---|
+| 300 | every 3 s (before) | 97 | 1,376 / 2,757 / 3,203 ms | about 20% of a core |
+| 300 | long polling (now) | 15 | 34 / 46 / 106 ms | about 7% |
+| 1,500 | every 3 s (before) | 485 | 1,513 / 2,921 / 3,091 ms | 28% |
+| 1,500 | long polling (now) | 67 | 16 / 28 / 512 ms | 8% |
+
+Long polling sends a reply to the visitor in tens of milliseconds instead of up to 3 s, with about 7 times
+fewer requests and a third of the CPU. Memory was the same (about 470 MB at 1,500 windows: a waiting request
+costs little). 3,000 windows were not run this time (the laptop ran out of disk and memory for other reasons);
+by the numbers above, long polling would take about 135 requests/s there, against the ~900/s at which one api
+process saturated with 3 s polling.

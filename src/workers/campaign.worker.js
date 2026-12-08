@@ -1,7 +1,8 @@
-const { Queue, Worker } = require('bullmq');
+const { Queue, Worker, DelayedError } = require('bullmq');
 const Redis = require('ioredis');
 const prisma = require('../config/prisma');
 const messageService = require('../modules/message/message.service');
+const qrPacer = require('../modules/whatsapp/qr.pacer');
 const fs = require('fs');
 const logger = require('../utils/logger');
 
@@ -17,8 +18,9 @@ const campaignQueue = new Queue('campaign-queue', { connection });
 // A campaign paid from the wallet does not also use up the plan's monthly message limit. A campaign that was
 // not charged (wallet deduction off for the account) still counts against the limit, as before.
 const paidCampaigns = new Map();
-// Pause after each QR campaign message (anti-ban); QR_CAMPAIGN_GAP_MS changes it (tests)
-const SEND_GAP_MS = Number(process.env.QR_CAMPAIGN_GAP_MS ?? 5000); // campaignId → charged to the wallet?
+// Extra pause after each campaign message. The QR number's own pace (qr.pacer.js: a random 3–8 s between any
+// two of its messages, after "typing…") replaced the fixed 5 s, which made every campaign tick like a clock.
+const SEND_GAP_MS = Number(process.env.QR_CAMPAIGN_GAP_MS ?? 0);
 async function sendOptions(campaignId) {
   if (!campaignId) return {};
   if (!paidCampaigns.has(campaignId)) {
@@ -31,7 +33,7 @@ async function sendOptions(campaignId) {
   return paidCampaigns.get(campaignId) ? { campaign: true } : {};
 }
 
-async function processJob(job) {
+async function processJob(job, token) {
   const { tenantId, phone, message, templateId, buttons, interactiveType, targetId, channelId, campaignId } = job.data;
   let { mediaPath, mediaMime } = job.data;
   
@@ -64,30 +66,32 @@ async function processJob(job) {
       }
     }
 
-    // 2. Send based on interactiveType
-    if (interactiveType === 'META_TEMPLATE') {
-      // For Meta Templates, 'message' contains the templateName, 'templateId' contains languageCode, and 'buttons' contains components JSON
-      const templateName = message;
-      const languageCode = templateId || 'en';
-      const components = buttons ? (typeof buttons === 'string' ? JSON.parse(buttons) : buttons) : [];
-      await messageService.sendMetaTemplate(tenantId, phone, templateName, languageCode, components, channelId, CAMPAIGN);
-    } else if (interactiveType === 'BUTTONS' && buttons) {
-      // Parse buttons JSON
-      const parsedButtons = typeof buttons === 'string' ? JSON.parse(buttons) : buttons;
-      // Load image if mediaPath exists
-      let imageBuffer;
-      if (mediaPath && fs.existsSync(mediaPath)) {
-        imageBuffer = fs.readFileSync(mediaPath);
+    // 2. Send based on interactiveType. A QR message waits its number's turn however long the line is
+    await qrPacer.patiently(async () => {
+      if (interactiveType === 'META_TEMPLATE') {
+        // For Meta Templates, 'message' contains the templateName, 'templateId' contains languageCode, and 'buttons' contains components JSON
+        const templateName = message;
+        const languageCode = templateId || 'en';
+        const components = buttons ? (typeof buttons === 'string' ? JSON.parse(buttons) : buttons) : [];
+        await messageService.sendMetaTemplate(tenantId, phone, templateName, languageCode, components, channelId, CAMPAIGN);
+      } else if (interactiveType === 'BUTTONS' && buttons) {
+        // Parse buttons JSON
+        const parsedButtons = typeof buttons === 'string' ? JSON.parse(buttons) : buttons;
+        // Load image if mediaPath exists
+        let imageBuffer;
+        if (mediaPath && fs.existsSync(mediaPath)) {
+          imageBuffer = fs.readFileSync(mediaPath);
+        }
+        await messageService.sendButtonsMessage(tenantId, phone, finalMessage || '', parsedButtons, imageBuffer, channelId, CAMPAIGN);
+      } else if (mediaPath && fs.existsSync(mediaPath)) {
+        let type = 'image';
+        if (mediaMime && mediaMime.includes('pdf')) type = 'pdf';
+        await messageService.sendMediaMessage(tenantId, phone, type, mediaPath, finalMessage || '', mediaMime, 'campaign-media', channelId, CAMPAIGN);
+      } else {
+        if (!finalMessage) throw new Error('No message content found');
+        await messageService.sendCustomMessage(tenantId, phone, finalMessage, channelId, CAMPAIGN);
       }
-      await messageService.sendButtonsMessage(tenantId, phone, finalMessage || '', parsedButtons, imageBuffer, channelId, CAMPAIGN);
-    } else if (mediaPath && fs.existsSync(mediaPath)) {
-      let type = 'image';
-      if (mediaMime && mediaMime.includes('pdf')) type = 'pdf';
-      await messageService.sendMediaMessage(tenantId, phone, type, mediaPath, finalMessage || '', mediaMime, 'campaign-media', channelId, CAMPAIGN);
-    } else {
-      if (!finalMessage) throw new Error('No message content found');
-      await messageService.sendCustomMessage(tenantId, phone, finalMessage, channelId, CAMPAIGN);
-    }
+    });
     
     // Update target status
     await prisma.campaignTarget.update({
@@ -97,8 +101,7 @@ async function processJob(job) {
 
     logger.info(`[Campaign] Sent message to ${phone}`);
     
-    // Wait for 5 seconds to simulate delay (Anti-Ban)
-    await new Promise(resolve => setTimeout(resolve, SEND_GAP_MS));
+    if (SEND_GAP_MS) await new Promise(resolve => setTimeout(resolve, SEND_GAP_MS));
     
     // Sync client to CRM
     try {
@@ -108,6 +111,13 @@ async function processJob(job) {
       logger.error(`[Campaign] Failed to sync client: ${e.message}`);
     }
   } catch (error) {
+    // The number reached its daily limit (qr.pacer.js): the message waits for tomorrow morning instead of failing
+    if (error && error.code === 'QR_DAILY_LIMIT' && token && typeof job.moveToDelayed === 'function') {
+      const at = qrPacer.resumeTime();
+      logger.warn(`[Campaign] Number reached its daily limit: the message to ${phone} waits until ${new Date(at).toISOString()}`);
+      await job.moveToDelayed(at, token);
+      throw new DelayedError();
+    }
     logger.error(`[Campaign] Failed to send to ${phone}`, error);
     await prisma.campaignTarget.update({
       where: { id: targetId },

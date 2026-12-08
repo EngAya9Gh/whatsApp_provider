@@ -6,21 +6,12 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-3 mb-5">
-      <div class="inline-flex bg-white border border-slate-200 rounded-xl p-1">
-        <button
-          v-for="p in presets"
-          :key="p.days"
-          type="button"
-          @click="setDays(p.days)"
-          class="px-3.5 py-1.5 rounded-lg text-sm font-semibold transition-colors border-none cursor-pointer"
-          :class="days === p.days ? 'bg-slate-800 text-white' : 'bg-transparent text-slate-500 hover:text-slate-800'"
-        >{{ p.label }}</button>
-      </div>
+      <PeriodPicker :model-value="period" @update:model-value="setPeriod" :presets="PRESETS" :is-ar="isAr" :timezone="data?.range?.timezone || ''" />
       <select v-if="data?.channels?.length > 1" v-model="channelId" @change="load" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm outline-none focus:border-[#FF6600]">
         <option value="">{{ isAr ? 'كل الأرقام' : 'All numbers' }}</option>
         <option v-for="ch in data.channels" :key="ch.id" :value="ch.id">{{ ch.name || ch.displayPhoneNumber || ch.phoneNumber }}</option>
       </select>
-      <span class="text-xs text-slate-400">{{ isAr ? `النسب مقارنة بالـ ${days} يوماً السابقة` : `Changes vs the previous ${days} days` }}</span>
+      <span class="text-xs text-slate-400">{{ changesVs(period, isAr) }}</span>
     </div>
 
     <div v-if="loading && !data" class="flex justify-center p-16 text-slate-400"><i class="fas fa-spinner fa-spin text-2xl"></i></div>
@@ -141,24 +132,20 @@ import axios from 'axios'
 import StatTile from '../components/analytics/StatTile.vue'
 import TrendChart from '../components/analytics/TrendChart.vue'
 import BarList from '../components/analytics/BarList.vue'
+import PeriodPicker from '../components/analytics/PeriodPicker.vue'
 import { useAnalyticsFormat } from '../composables/useAnalyticsFormat'
+import { usePeriod, changesVs } from '../composables/usePeriod'
 
 const { locale } = useI18n()
 const isAr = computed(() => locale.value === 'ar')
 const fmt = useAnalyticsFormat(isAr)
 
-const days = ref(30)
+const PRESETS = [7, 30, 90, 365]
+const { period, params, set: setPeriod } = usePeriod({ presets: PRESETS, defaultDays: 30, onChange: () => load() })
 const channelId = ref('')
 const data = ref(null)
 const loading = ref(true)
 const error = ref('')
-
-const presets = computed(() => [
-  { days: 7, label: isAr.value ? '7 أيام' : '7 days' },
-  { days: 30, label: isAr.value ? '30 يوماً' : '30 days' },
-  { days: 90, label: isAr.value ? '90 يوماً' : '90 days' },
-  { days: 365, label: isAr.value ? 'سنة' : '1 year' }
-])
 
 const s = computed(() => data.value.summary)
 
@@ -194,22 +181,18 @@ const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    const res = await axios.get('/api/v1/analytics/tickets', { params: { days: days.value, channelId: channelId.value || undefined } })
+    const res = await axios.get('/api/v1/analytics/tickets', { params: { ...params(), channelId: channelId.value || undefined } })
     data.value = res.data.data
   } catch (err) {
     data.value = null
     error.value = err.response?.status === 403
       ? (isAr.value ? 'تحليلات التذاكر غير متاحة في اشتراكك أو صلاحياتك.' : 'Ticket analytics is not available on your plan or permissions.')
-      : (isAr.value ? 'تعذّر تحميل التحليلات.' : 'Could not load analytics.')
+      : err.response?.status === 400 && err.response.data?.error?.message
+        ? err.response.data.error.message // a period the server refused, and why
+        : (isAr.value ? 'تعذّر تحميل التحليلات.' : 'Could not load analytics.')
   } finally {
     loading.value = false
   }
-}
-
-const setDays = (n) => {
-  if (days.value === n) return
-  days.value = n
-  load()
 }
 
 onMounted(load)

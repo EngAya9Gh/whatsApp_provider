@@ -154,6 +154,8 @@ model MessageLog {
   @@index([tenantId], map: "message_logs_tenant_id_fkey")
   @@index([channelId], map: "message_logs_channel_id_fkey")
   @@index([metaMessageId], map: "message_logs_meta_message_id_idx")
+  // The Logs page and the analytics read one account's messages by date
+  @@index([tenantId, createdAt])
   @@map("message_logs")
 }
 

@@ -594,6 +594,18 @@ class CampaignService {
     return { success: true, status: 'CANCELLED', cancelled: cancelled.count, refunded: billing?.refunded || 0 };
   }
 
+  /** WhatsApp banned a QR number: its campaigns that have not finished are stopped (and refunded) */
+  async stopNumberCampaigns(tenantId, channelId) {
+    const campaigns = await prisma.campaign.findMany({
+      where: { tenantId, channelId, campaignType: 'BAILEYS', status: { in: ['PENDING', 'SCHEDULED', 'RUNNING', 'PAUSED'] } },
+      select: { id: true }
+    });
+    for (const c of campaigns) {
+      await this.stopCampaign(tenantId, c.id).catch(err => logger.error(`[Campaign] ${c.id} of a banned number not stopped: ${err.message}`));
+    }
+    return campaigns.length;
+  }
+
   /** channelIds: limit to these numbers (and campaigns without a number), for employees limited to some numbers */
   async getCampaigns(tenantId, { page = 1, limit = 50, campaignType, channelId, channelIds } = {}) {
     const where = { tenantId };

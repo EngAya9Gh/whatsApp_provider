@@ -6,21 +6,12 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-3 mb-5">
-      <div class="inline-flex bg-white border border-slate-200 rounded-xl p-1">
-        <button
-          v-for="p in presets"
-          :key="p.days"
-          type="button"
-          @click="setDays(p.days)"
-          class="px-3.5 py-1.5 rounded-lg text-sm font-semibold transition-colors border-none cursor-pointer"
-          :class="days === p.days ? 'bg-slate-800 text-white' : 'bg-transparent text-slate-500 hover:text-slate-800'"
-        >{{ p.label }}</button>
-      </div>
+      <PeriodPicker :model-value="period" @update:model-value="setPeriod" :presets="PRESETS" :is-ar="isAr" :timezone="data?.range?.timezone || ''" />
       <select v-if="numberOptions.length > 1" v-model="channelId" @change="load" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm outline-none focus:border-[#FF6600]">
         <option value="">{{ isAr ? 'كل الأرقام' : 'All numbers' }}</option>
         <option v-for="ch in numberOptions" :key="ch.id" :value="ch.id">{{ numberLabel(ch) }}</option>
       </select>
-      <span class="text-xs text-slate-400">{{ isAr ? `النسب مقارنة بالـ ${days} يوماً السابقة` : `Changes vs the previous ${days} days` }}</span>
+      <span class="text-xs text-slate-400">{{ changesVs(period, isAr) }}</span>
     </div>
 
     <div v-if="loading && !data" class="flex justify-center p-16 text-slate-400"><i class="fas fa-spinner fa-spin text-2xl"></i></div>
@@ -67,9 +58,10 @@
       </div>
 
       <!-- KPIs -->
-      <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+      <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <StatTile :label="isAr ? 'إجمالي الرسائل' : 'Total messages'" icon="fas fa-paper-plane" :value="fmt.num(m.total)" :delta="m.totalChange" />
         <StatTile :label="isAr ? 'أُرسلت بنجاح' : 'Sent'" icon="fas fa-check" :value="fmt.num(m.sent)" :delta="m.sentChange" />
+        <StatTile :label="isAr ? 'المعدل اليومي للإرسال' : 'Daily sending average'" icon="fas fa-calendar-day" :value="fmt.num(data.perDay?.avgSent)" :hint="fmt.peak(data.perDay)" />
         <StatTile :label="isAr ? 'فشلت' : 'Failed'" icon="fas fa-circle-exclamation" :value="fmt.num(m.failed)" />
         <StatTile :label="isAr ? 'نسبة النجاح' : 'Success rate'" icon="fas fa-percent" :value="fmt.percent(m.successRate)" />
         <StatTile :label="isAr ? 'المستلمون' : 'Recipients'" icon="fas fa-users" :value="fmt.num(m.recipients)" :hint="isAr ? 'أرقام مختلفة' : 'unique numbers'" />
@@ -156,13 +148,16 @@ import StatTile from '../components/analytics/StatTile.vue'
 import TrendChart from '../components/analytics/TrendChart.vue'
 import HeatmapChart from '../components/analytics/HeatmapChart.vue'
 import BarList from '../components/analytics/BarList.vue'
+import PeriodPicker from '../components/analytics/PeriodPicker.vue'
 import { useAnalyticsFormat } from '../composables/useAnalyticsFormat'
+import { usePeriod, changesVs } from '../composables/usePeriod'
 
 const { locale } = useI18n()
 const isAr = computed(() => locale.value === 'ar')
 const fmt = useAnalyticsFormat(isAr)
 
-const days = ref(30)
+const PRESETS = [7, 30, 90]
+const { period, params, set: setPeriod } = usePeriod({ presets: PRESETS, defaultDays: 30, onChange: () => load() })
 // One QR number, or '' for every number this person may see (removed numbers stay: their history)
 const channelId = ref('')
 const numberOptions = computed(() => data.value?.connection?.channels || [])
@@ -173,12 +168,6 @@ const numberLabel = (ch) => {
 const data = ref(null)
 const loading = ref(true)
 const error = ref('')
-
-const presets = computed(() => [
-  { days: 7, label: isAr.value ? '7 أيام' : '7 days' },
-  { days: 30, label: isAr.value ? '30 يوماً' : '30 days' },
-  { days: 90, label: isAr.value ? '90 يوماً' : '90 days' }
-])
 
 const m = computed(() => data.value.messages)
 const connected = computed(() => data.value.connection.status === 'CONNECTED')
@@ -206,22 +195,18 @@ const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    const res = await axios.get('/api/v1/analytics/qr', { params: { days: days.value, channelId: channelId.value || undefined } })
+    const res = await axios.get('/api/v1/analytics/qr', { params: { ...params(), channelId: channelId.value || undefined } })
     data.value = res.data.data
   } catch (err) {
     data.value = null
     error.value = err.response?.status === 403
       ? (isAr.value ? 'تحليلات الربط العادي غير متاحة في اشتراكك أو صلاحياتك.' : 'QR analytics is not available on your plan or permissions.')
-      : (isAr.value ? 'تعذّر تحميل التحليلات.' : 'Could not load analytics.')
+      : err.response?.status === 400 && err.response.data?.error?.message
+        ? err.response.data.error.message // a period the server refused, and why
+        : (isAr.value ? 'تعذّر تحميل التحليلات.' : 'Could not load analytics.')
   } finally {
     loading.value = false
   }
-}
-
-const setDays = (n) => {
-  if (days.value === n) return
-  days.value = n
-  load()
 }
 
 onMounted(load)

@@ -10,7 +10,8 @@ router.get('/overview', authMiddleware, async (req, res, next) => {
       perms: req.userPerms || {},
       channelIds: await require('../channels/channel.access').allowedChannelIds(req)
     };
-    res.json({ success: true, data: await require('./dashboard.overview').overview(req.tenant.id, { days: req.query.days, member }) });
+    const { days, from, to } = req.query;
+    res.json({ success: true, data: await require('./dashboard.overview').overview(req.tenant.id, { days, from, to, member }) });
   } catch (err) {
     next(err);
   }

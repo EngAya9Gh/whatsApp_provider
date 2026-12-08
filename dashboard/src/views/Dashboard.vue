@@ -6,16 +6,7 @@
         <h1 class="text-2xl font-bold text-slate-800">{{ isAr ? 'لوحة التحكم' : 'Dashboard' }}</h1>
         <p class="text-slate-500 mt-1">{{ isAr ? 'كيف ماشي شغلك على كل القنوات، وكل رقم بيفتح تفاصيله.' : 'How your business is doing across every channel. Each number opens its details.' }}</p>
       </div>
-      <div class="inline-flex bg-white border border-slate-200 rounded-xl p-1">
-        <button
-          v-for="p in presets"
-          :key="p.days"
-          type="button"
-          @click="setDays(p.days)"
-          class="px-3.5 py-1.5 rounded-lg text-sm font-semibold transition-colors border-none cursor-pointer"
-          :class="days === p.days ? 'bg-slate-800 text-white' : 'bg-transparent text-slate-500 hover:text-slate-800'"
-        >{{ p.label }}</button>
-      </div>
+      <PeriodPicker :model-value="period" @update:model-value="setPeriod" :presets="PRESETS" :is-ar="isAr" :timezone="data?.period?.timezone || ''" />
     </div>
 
     <OnboardingChecklist :is-ar="isAr" />
@@ -60,7 +51,7 @@
             : 'Conversations show here once a chat channel is connected: official WhatsApp, Instagram, Messenger, TikTok or the website widget.' }}</span>
         </p>
 
-        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
           <component :is="linkOr(data.pages.liveChat)" to="/live-chat" class="tile-link">
             <StatTile :label="isAr ? 'محادثات جديدة' : 'New conversations'" icon="fas fa-comment-medical" :value="fmt.num(c.new)" :delta="c.newChange" :hint="byChannelHint" />
           </component>
@@ -77,6 +68,10 @@
           <component v-else :is="linkOr(data.pages.liveChat)" to="/live-chat" class="tile-link">
             <StatTile :label="isAr ? 'رسائل العملاء' : 'Customer messages'" icon="fas fa-arrow-down" :value="fmt.num(c.customerMessages)" :delta="c.customerMessagesChange" />
           </component>
+          <!-- The chart's "sent", per day of the period -->
+          <div class="tile-link col-span-2 lg:col-span-1">
+            <StatTile :label="isAr ? 'المعدل اليومي للإرسال' : 'Daily sending average'" icon="fas fa-calendar-day" :value="fmt.num(c.perDay?.avgSent)" :hint="fmt.peak(c.perDay)" />
+          </div>
         </div>
 
         <div class="grid lg:grid-cols-3 gap-5">
@@ -114,15 +109,17 @@ import axios from 'axios'
 import OnboardingChecklist from '../components/OnboardingChecklist.vue'
 import StatTile from '../components/analytics/StatTile.vue'
 import TrendChart from '../components/analytics/TrendChart.vue'
+import PeriodPicker from '../components/analytics/PeriodPicker.vue'
 import { useAnalyticsFormat } from '../composables/useAnalyticsFormat'
+import { usePeriod, presetLabel } from '../composables/usePeriod'
 
 const { locale } = useI18n()
 const isAr = computed(() => locale.value === 'ar')
 const fmt = useAnalyticsFormat(isAr)
 
-const DAYS_KEY = 'dashboard.days'
-const readDays = () => { try { return Number(localStorage.getItem(DAYS_KEY)) || 7 } catch { return 7 } }
-const days = ref([7, 30, 90].includes(readDays()) ? readDays() : 7)
+// The choice is kept: a preset in dashboard.days (as before), picked days in dashboard.range
+const PRESETS = [7, 30, 90]
+const { period, params, set: setPeriod } = usePeriod({ presets: PRESETS, defaultDays: 7, storageKey: 'dashboard', onChange: () => load() })
 const data = ref(null)
 const loading = ref(true)
 const error = ref('')
@@ -131,12 +128,6 @@ const c = computed(() => data.value?.conversations || null)
 const p = computed(() => data.value?.payments || null)
 const w = computed(() => data.value?.wallet || null)
 const downCount = computed(() => (data.value?.channels || []).filter(ch => !ch.connected).length)
-
-const presets = computed(() => [
-  { days: 7, label: isAr.value ? '7 أيام' : '7 days' },
-  { days: 30, label: isAr.value ? '30 يوماً' : '30 days' },
-  { days: 90, label: isAr.value ? '90 يوماً' : '90 days' }
-])
 
 const CHANNELS = {
   whatsapp: { icon: 'fab fa-whatsapp', ar: 'واتساب الرسمي', en: 'WhatsApp (official)' },
@@ -204,7 +195,9 @@ const WalletCard = () => (w.value
     h('h2', { class: 'card-title' }, isAr.value ? 'المحفظة' : 'Wallet'),
     h('div', { class: 'wallet-balance' }, money(w.value.balance, w.value.currency)),
     h('p', { class: 'wallet-line' }, [
-      isAr.value ? `انصرف بآخر ${presets.value.find(x => x.days === days.value)?.label || days.value}: ` : `Spent in the last ${days.value} days: `,
+      period.value.days
+        ? (isAr.value ? `انصرف بآخر ${presetLabel(period.value.days, true)}: ` : `Spent in the last ${period.value.days} days: `)
+        : (isAr.value ? 'انصرف بهالفترة: ' : 'Spent in this period: '),
       h('b', money(w.value.spent, w.value.currency))
     ]),
     h('p', { class: 'wallet-note' }, isAr.value ? 'الحملات ورسوم القنوات، بعد استرداد الرسائل اللي ما وصلت.' : 'Campaigns and channel fees, after refunds of undelivered messages.'),
@@ -217,19 +210,12 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    data.value = (await axios.get('/api/dashboard/overview', { params: { days: days.value } })).data.data
+    data.value = (await axios.get('/api/dashboard/overview', { params: params() })).data.data
   } catch (e) {
     error.value = e?.response?.data?.error?.message || e?.response?.data?.message || (isAr.value ? 'ما قدرنا نجيب الأرقام.' : 'Could not load the numbers.')
   } finally {
     loading.value = false
   }
-}
-
-function setDays(n) {
-  if (days.value === n) return
-  days.value = n
-  try { localStorage.setItem(DAYS_KEY, String(n)) } catch { /* the choice is only a convenience */ }
-  load()
 }
 
 // Keeps the saved account (plan, features, connection status) fresh for the rest of the app

@@ -24,6 +24,16 @@ export function useAnalyticsFormat(isAr) {
   const durationHours = (hours) => (hours === null || hours === undefined ? '—' : duration(hours * 60))
 
   const date = (iso) => new Intl.DateTimeFormat(isAr.value ? 'ar-u-nu-latn-ca-gregory' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(iso))
+  // A report's local day ("YYYY-MM-DD"): read as UTC so the browser's own timezone cannot move it a day
+  const day = (ymd) => new Intl.DateTimeFormat(isAr.value ? 'ar-u-nu-latn-ca-gregory' : 'en-US', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${ymd}T00:00:00Z`))
 
-  return { num, percent, duration, durationHours, date }
+  // Hint of the daily sending average ({ days, avgSent, peak } of the reports): its busiest day
+  const peak = (perDay) => {
+    if (!perDay) return ''
+    if (!perDay.peak) return isAr.value ? 'لا إرسال في هذه الفترة' : 'nothing sent in this period'
+    if (perDay.days === 1) return isAr.value ? 'إجمالي هذا اليوم' : 'total for the day'
+    return isAr.value ? `الذروة ${day(perDay.peak.date)}: ${num(perDay.peak.sent)}` : `peak ${day(perDay.peak.date)}: ${num(perDay.peak.sent)}`
+  }
+
+  return { num, percent, duration, durationHours, date, day, peak }
 }

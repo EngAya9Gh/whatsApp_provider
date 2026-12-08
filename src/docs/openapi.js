@@ -142,6 +142,8 @@ Success answers are JSON with \`"success": true\`. Failures carry an HTTP status
 | 403 | The account is disabled, the feature is not in the plan, or the number is not yours |
 | 404 | Not found |
 | 429 | Rate limit: 30 messages per minute to one recipient; 3 OTPs per 15 minutes to one phone. Headers X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After say when to retry |
+| 429 \`QR_NUMBER_BUSY\` | A QR number sends one message at a time, a random 3–8 seconds apart, so WhatsApp does not ban it. When too many of its messages are already waiting, a new one is refused at once: wait the seconds the message says and send it again |
+| 429 \`QR_DAILY_LIMIT\` | The QR number sent its messages for today: 1,000 a day, and less for a newly linked phone (from 50 on the first day, growing over two weeks). It can send again tomorrow, or send from another number |
 
 ## Customers from your own system
 Two ways to put Wakeel's inbox behind a product of your own (a customer portal, an ERP, a mobile app). Both

@@ -7,21 +7,12 @@
 
     <!-- Filters: one row above everything they scope -->
     <div class="flex flex-wrap items-center gap-3 mb-5">
-      <div class="inline-flex bg-white border border-slate-200 rounded-xl p-1">
-        <button
-          v-for="p in presets"
-          :key="p.days"
-          type="button"
-          @click="setDays(p.days)"
-          class="px-3.5 py-1.5 rounded-lg text-sm font-semibold transition-colors border-none cursor-pointer"
-          :class="days === p.days ? 'bg-slate-800 text-white' : 'bg-transparent text-slate-500 hover:text-slate-800'"
-        >{{ p.label }}</button>
-      </div>
+      <PeriodPicker :model-value="period" @update:model-value="setPeriod" :presets="PRESETS" :is-ar="isAr" :timezone="data?.range?.timezone || ''" />
       <select v-if="data?.channels?.length > 1" v-model="channelId" @change="load" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm outline-none focus:border-[#FF6600]">
         <option value="">{{ isAr ? 'كل الأرقام' : 'All numbers' }}</option>
         <option v-for="ch in data.channels" :key="ch.id" :value="ch.id">{{ ch.name || ch.displayPhoneNumber || ch.phoneNumber }}</option>
       </select>
-      <span class="text-xs text-slate-400">{{ isAr ? `النسب مقارنة بالـ ${days} يوماً السابقة` : `Changes vs the previous ${days} days` }}</span>
+      <span class="text-xs text-slate-400">{{ changesVs(period, isAr) }}</span>
     </div>
 
     <div v-if="loading && !data" class="flex justify-center p-16 text-slate-400"><i class="fas fa-spinner fa-spin text-2xl"></i></div>
@@ -33,7 +24,8 @@
       <div v-if="isEmpty" class="text-sm text-slate-600 bg-white border border-slate-200 rounded-xl px-4 py-3 flex items-start gap-3">
         <i class="fas fa-circle-info text-slate-400 mt-1"></i>
         <div class="flex-1">
-          <div>{{ isAr ? `لا توجد رسائل أو تذاكر أو حملات على أرقام Meta خلال آخر ${days} يوماً.` : `No messages, tickets or campaigns on Meta numbers in the last ${days} days.` }}</div>
+          <div v-if="period.days">{{ isAr ? `لا توجد رسائل أو تذاكر أو حملات على أرقام Meta خلال آخر ${period.days} يوماً.` : `No messages, tickets or campaigns on Meta numbers in the last ${period.days} days.` }}</div>
+          <div v-else>{{ isAr ? 'لا توجد رسائل أو تذاكر أو حملات على أرقام Meta في هذه الفترة.' : 'No messages, tickets or campaigns on Meta numbers in this period.' }}</div>
           <!-- Last activity whatever the period: tells "too short a period" apart from "nothing recorded" -->
           <div class="text-xs text-slate-500 mt-1.5">
             <template v-if="!data.coverage.metaChannels">{{ isAr ? 'لا يوجد رقم Meta مربوط بهذا الحساب.' : 'No Meta number is connected to this account.' }}</template>
@@ -46,7 +38,7 @@
             </template>
           </div>
         </div>
-        <button v-if="days < 365 && lastActivity" type="button" class="text-[#FF6600] font-semibold bg-transparent border-none cursor-pointer" @click="setDays(365)">{{ isAr ? 'عرض آخر سنة' : 'Show last year' }}</button>
+        <button v-if="period.days !== 365 && lastActivity" type="button" class="text-[#FF6600] font-semibold bg-transparent border-none cursor-pointer" @click="setPeriod({ days: 365 })">{{ isAr ? 'عرض آخر سنة' : 'Show last year' }}</button>
       </div>
 
       <p v-if="data.truncated" class="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">
@@ -54,10 +46,11 @@
       </p>
 
       <!-- Conversations KPIs -->
-      <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+      <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
         <StatTile :label="isAr ? 'محادثات جديدة' : 'New conversations'" icon="fas fa-comment-medical" :value="fmt.num(c.new)" :delta="c.newChange" />
         <StatTile :label="isAr ? 'رسائل العملاء' : 'Customer messages'" icon="fas fa-arrow-down" :value="fmt.num(c.inbound)" :delta="c.inboundChange" />
         <StatTile :label="isAr ? 'الرسائل المرسلة' : 'Messages sent'" icon="fas fa-arrow-up" :value="fmt.num(data.sent.total)" :delta="data.sent.change" :hint="isAr ? 'محادثات + API + حملات' : 'chats + API + campaigns'" />
+        <StatTile :label="isAr ? 'المعدل اليومي للإرسال' : 'Daily sending average'" icon="fas fa-calendar-day" :value="fmt.num(data.perDay?.avgSent)" :hint="fmt.peak(data.perDay)" />
         <StatTile :label="isAr ? 'متوسط زمن الرد' : 'Avg. response time'" icon="far fa-clock" :value="fmt.duration(c.avgResponseMinutes)" :delta="c.avgResponseChange" :up-is-good="false" :hint="c.medianResponseMinutes !== null ? (isAr ? `الوسيط ${fmt.duration(c.medianResponseMinutes)}` : `median ${fmt.duration(c.medianResponseMinutes)}`) : ''" />
         <StatTile :label="isAr ? 'بانتظار الرد' : 'Awaiting reply'" icon="fas fa-hourglass-half" :value="fmt.num(c.awaitingReply)" :hint="isAr ? 'آخر رسالة من العميل' : 'customer wrote last'" />
         <StatTile :label="isAr ? 'نسبة الوصول' : 'Delivery rate'" icon="fas fa-check-double" :value="fmt.percent(data.delivery.deliveredRate)" :hint="isAr ? `القراءة ${fmt.percent(data.delivery.readRate)}` : `read ${fmt.percent(data.delivery.readRate)}`" />
@@ -257,24 +250,20 @@ import StatTile from '../components/analytics/StatTile.vue'
 import TrendChart from '../components/analytics/TrendChart.vue'
 import HeatmapChart from '../components/analytics/HeatmapChart.vue'
 import BarList from '../components/analytics/BarList.vue'
+import PeriodPicker from '../components/analytics/PeriodPicker.vue'
 import { useAnalyticsFormat } from '../composables/useAnalyticsFormat'
+import { usePeriod, changesVs } from '../composables/usePeriod'
 
 const { locale } = useI18n()
 const isAr = computed(() => locale.value === 'ar')
 const fmt = useAnalyticsFormat(isAr)
 
-const days = ref(30)
+const PRESETS = [7, 30, 90, 365]
+const { period, params, set: setPeriod } = usePeriod({ presets: PRESETS, defaultDays: 30, onChange: () => load() })
 const channelId = ref('')
 const data = ref(null)
 const loading = ref(true)
 const error = ref('')
-
-const presets = computed(() => [
-  { days: 7, label: isAr.value ? '7 أيام' : '7 days' },
-  { days: 30, label: isAr.value ? '30 يوماً' : '30 days' },
-  { days: 90, label: isAr.value ? '90 يوماً' : '90 days' },
-  { days: 365, label: isAr.value ? 'سنة' : '1 year' }
-])
 
 const c = computed(() => data.value.conversations)
 const t = computed(() => data.value.tickets)
@@ -333,22 +322,18 @@ const load = async () => {
   loading.value = true
   error.value = ''
   try {
-    const res = await axios.get('/api/v1/analytics/meta', { params: { days: days.value, channelId: channelId.value || undefined } })
+    const res = await axios.get('/api/v1/analytics/meta', { params: { ...params(), channelId: channelId.value || undefined } })
     data.value = res.data.data
   } catch (err) {
     data.value = null
     error.value = err.response?.status === 403
       ? (isAr.value ? 'تحليلات Meta غير متاحة في اشتراكك أو صلاحياتك.' : 'Meta analytics is not available on your plan or permissions.')
-      : (isAr.value ? 'تعذّر تحميل التحليلات.' : 'Could not load analytics.')
+      : err.response?.status === 400 && err.response.data?.error?.message
+        ? err.response.data.error.message // a period the server refused, and why
+        : (isAr.value ? 'تعذّر تحميل التحليلات.' : 'Could not load analytics.')
   } finally {
     loading.value = false
   }
-}
-
-const setDays = (n) => {
-  if (days.value === n) return
-  days.value = n
-  load()
 }
 
 onMounted(load)
