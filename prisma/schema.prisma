@@ -48,6 +48,7 @@ model Tenant {
   channels         WhatsAppChannel[]
   chatThreads      ChatThread[]
   tickets          Ticket[]
+  ticketCounter    TicketCounter?
   ticketCategories TicketCategory[]
   quickReplies     QuickReply[]
   subUsers         SubUser[]
@@ -459,6 +460,17 @@ model Ticket {
   @@index([categoryId], map: "tickets_category_id_fkey")
   @@unique([tenantId, ticketNumber], map: "tickets_tenant_id_ticket_number_key")
   @@map("tickets")
+}
+
+// Last ticket number given in each account: a new ticket takes the next one with one short row update,
+// instead of reading the highest number among all of the account's tickets
+model TicketCounter {
+  tenantId   String @id @map("tenant_id")
+  lastNumber Int    @default(0) @map("last_number")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("ticket_counters")
 }
 
 model TicketCategory {

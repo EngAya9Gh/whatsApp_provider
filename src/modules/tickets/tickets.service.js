@@ -173,12 +173,12 @@ class TicketsService {
     });
   }
 
-  async _nextNumber(tenantId) {
-    // Highest number in use (numbers are text, so "#TK-10000" must be compared as a number)
+  /** Highest number in use in the account (numbers are text, so "#TK-10000" is compared as a number) */
+  async _highestNumber(tenantId) {
     if (typeof prisma.$queryRaw === 'function') {
       try {
         const rows = await prisma.$queryRaw`SELECT MAX(CAST(SUBSTRING(ticket_number, 5) AS UNSIGNED)) AS maxNo FROM tickets WHERE tenant_id = ${tenantId} AND ticket_number REGEXP '^#TK-[0-9]{1,9}$'`;
-        return Number(rows?.[0]?.maxNo || 0) + 1;
+        return Number(rows?.[0]?.maxNo || 0);
       } catch (err) {
         logger.warn(`[TicketsService] Could not read the highest ticket number: ${err.message}`);
       }
@@ -188,7 +188,62 @@ class TicketsService {
       prisma.ticket.findFirst({ where: { tenantId }, orderBy: { createdAt: 'desc' }, select: { ticketNumber: true } })
     ]);
     const last = parseInt(String(latest?.ticketNumber || '').replace(/\D/g, ''), 10) || 0;
-    return Math.max(count, last) + 1;
+    return Math.max(count, last);
+  }
+
+  /**
+   * The account's next ticket number from its counter (ticket_counters): one short update of one row, so
+   * tickets of the same account are numbered side by side and the time does not grow with their count.
+   * The account's first ticket since the counter exists makes the row, starting after the highest number.
+   */
+  async _takeNumber(tenantId) {
+    for (let i = 0; i < 3; i++) {
+      const [changed, rows] = await prisma.$transaction([
+        prisma.$executeRaw`UPDATE ticket_counters SET last_number = last_number + 1 WHERE tenant_id = ${tenantId}`,
+        prisma.$queryRaw`SELECT last_number AS n FROM ticket_counters WHERE tenant_id = ${tenantId}`
+      ]);
+      if (changed && rows?.length) return Number(rows[0].n);
+      // No row yet. IGNORE: when several tickets start it at once, one row is made and the others go on
+      // (INSERT ... ON DUPLICATE KEY UPDATE would deadlock there)
+      const highest = await this._highestNumber(tenantId);
+      await prisma.$executeRaw`INSERT IGNORE INTO ticket_counters (tenant_id, last_number) VALUES (${tenantId}, ${highest})`;
+    }
+    throw new Error(`No ticket counter for tenant ${tenantId}`);
+  }
+
+  /** Moves the account's counter past the highest number in use. Never lowers it. */
+  async _syncCounter(tenantId) {
+    const highest = await this._highestNumber(tenantId);
+    await prisma.$executeRaw`UPDATE ticket_counters SET last_number = GREATEST(last_number, ${highest}) WHERE tenant_id = ${tenantId}`;
+  }
+
+  /**
+   * Inserts a ticket under the account's next number: insert(ticketNumber) does the insert. The database
+   * refuses a repeated number (unique tenant + number), e.g. one given before the counter existed or by a
+   * process still on the old code during a deploy: then the counter moves past the highest and tries again.
+   */
+  async _insertNumbered(tenantId, insert) {
+    if (['$transaction', '$executeRaw', '$queryRaw'].every(fn => typeof prisma[fn] === 'function')) {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await insert(formatNumber(await this._takeNumber(tenantId)));
+        } catch (err) {
+          if (err?.code !== 'P2002' || attempt >= 5) throw err;
+          await this._syncCounter(tenantId);
+        }
+      }
+    }
+    // A client without SQL (the tests' in-memory one): number and insert under one account-wide lock
+    return withLock(`ticket-number:${tenantId}`, async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await insert(formatNumber(await this._highestNumber(tenantId) + 1 + attempt));
+        } catch (err) {
+          if (err?.code === 'P2002' && attempt < 5) continue;
+          throw err;
+        }
+      }
+    }, { ttlMs: 10000 });
   }
 
   /** Caller holds the conversation's lock */
@@ -196,33 +251,22 @@ class TicketsService {
     const { ChatThread, ChatMessage } = models();
     const thread = await ChatThread.findById(threadId).catch(() => null);
 
-    // Number and insert under one tenant-wide lock, so two tickets never share a number. The database
-    // also refuses a repeated number (unique tenant + number): then the next free one is taken.
-    const ticket = await withLock(`ticket-number:${tenantId}`, async () => {
-      for (let attempt = 0; ; attempt++) {
-        try {
-          return await prisma.ticket.create({
-            data: {
-              tenantId,
-              channelId,
-              threadId,
-              ticketNumber: formatNumber(await this._nextNumber(tenantId) + attempt),
-              status: 'OPEN',
-              subject: subject || 'محادثة واتساب',
-              crmClientId: crmClientId || null,
-              ...(categoryId && { categoryId }),
-              ...(assignedToId && { assignedToId }),
-              // While a flow talks the ticket is not the team's yet: readyAt is set at the hand-off
-              ...(!skipRouting && { readyAt: new Date() }),
-              ...(assignedToId && { firstAssignedAt: new Date(), assignedVia: manual ? 'MANUAL' : 'FLOW' })
-            }
-          });
-        } catch (err) {
-          if (err?.code === 'P2002' && attempt < 5) continue;
-          throw err;
-        }
+    const ticket = await this._insertNumbered(tenantId, (ticketNumber) => prisma.ticket.create({
+      data: {
+        tenantId,
+        channelId,
+        threadId,
+        ticketNumber,
+        status: 'OPEN',
+        subject: subject || 'محادثة واتساب',
+        crmClientId: crmClientId || null,
+        ...(categoryId && { categoryId }),
+        ...(assignedToId && { assignedToId }),
+        // While a flow talks the ticket is not the team's yet: readyAt is set at the hand-off
+        ...(!skipRouting && { readyAt: new Date() }),
+        ...(assignedToId && { firstAssignedAt: new Date(), assignedVia: manual ? 'MANUAL' : 'FLOW' })
       }
-    }, { ttlMs: 10000 });
+    }));
 
     // Before routing, so a receiver hears "opened" ahead of the routing's "assigned"
     await webhookEvents.conversationOpened(tenantId, ticket, {

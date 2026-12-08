@@ -183,7 +183,7 @@ test('endpoints: the secret is shown once, events are checked, one URL once, up 
   assert.ok(!stored.secret.includes(all.secret), 'kept encrypted');
 
   await assert.rejects(endpoints.create(T, { url: `${base}/all` }), (e) => e.status === 409 && e.code === 'ENDPOINT_EXISTS' && e.data.id === all.id);
-  await assert.rejects(endpoints.create(T, { url: `${base}/x`, events: ['message.sent'] }), (e) => e.status === 400 && e.code === 'INVALID_EVENTS');
+  await assert.rejects(endpoints.create(T, { url: `${base}/x`, events: ['message.deleted'] }), (e) => e.status === 400 && e.code === 'INVALID_EVENTS');
   await assert.rejects(endpoints.create(T, { url: `${base}/x`, events: [] }), (e) => e.status === 400);
   await assert.rejects(endpoints.get(T, stranger.id), (e) => e.status === 404, 'another account\'s endpoint');
   await assert.rejects(endpoints.get(T, 'not-an-id'), (e) => e.status === 404);
