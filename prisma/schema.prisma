@@ -358,6 +358,7 @@ enum MessageType {
   OTP
   CUSTOM
   INTERACTIVE
+  AUTO_REPLY // a QR number's keyword auto-reply (not billed)
 }
 
 enum MessageStatus {

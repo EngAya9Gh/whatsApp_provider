@@ -69,7 +69,7 @@ class WhatsAppService {
         logger.warn(`[WhatsApp QR] "Typing" was not shown on number ${id}: ${err.message}`);
       }
       return send(sock, jid);
-    });
+    }, { tenantId });
   }
 
   /**

@@ -2,7 +2,7 @@
   <div class="p-6 max-w-6xl mx-auto" :dir="isAr ? 'rtl' : 'ltr'">
     <div class="mb-5">
       <h1 class="text-2xl font-bold text-slate-800">{{ isAr ? 'تحليلات الربط العادي' : 'QR Connection Analytics' }}</h1>
-      <p class="text-slate-500 mt-1">{{ isAr ? 'الرسائل المرسلة عبر الـ API والحملات على أرقام الواتساب المربوطة بالـ QR، لكل رقم أو لجميعها.' : 'API messages and campaigns sent through your QR-linked WhatsApp numbers, per number or all together.' }}</p>
+      <p class="text-slate-500 mt-1">{{ isAr ? 'الرسائل المرسلة عبر الـ API والحملات والرد الآلي على أرقام الواتساب المربوطة بالـ QR، لكل رقم أو لجميعها.' : 'API messages, campaigns and auto-replies sent through your QR-linked WhatsApp numbers, per number or all together.' }}</p>
     </div>
 
     <div class="flex flex-wrap items-center gap-3 mb-5">
@@ -85,7 +85,7 @@
         </section>
         <section class="card">
           <h2 class="card-title">{{ isAr ? 'أنواع الرسائل' : 'Message types' }}</h2>
-          <p class="card-sub">{{ isAr ? 'المرسلة عبر الـ API' : 'Sent through the API' }}</p>
+          <p class="card-sub">{{ isAr ? 'عبر الـ API والحملات والرد الآلي' : 'Through the API, campaigns and auto-replies' }}</p>
           <BarList :items="typeItems" />
         </section>
       </div>
@@ -181,7 +181,8 @@ const trendSeries = computed(() => [
 const typeLabels = computed(() => ({
   OTP: isAr.value ? 'رموز تحقق (OTP)' : 'OTP codes',
   CUSTOM: isAr.value ? 'رسائل نصية ووسائط' : 'Text & media',
-  INTERACTIVE: isAr.value ? 'رسائل تفاعلية' : 'Interactive'
+  INTERACTIVE: isAr.value ? 'رسائل تفاعلية' : 'Interactive',
+  AUTO_REPLY: isAr.value ? 'ردود آلية (كلمات مفتاحية)' : 'Keyword auto-replies'
 }))
 const typeItems = computed(() => data.value.messages.byType.map(t => ({ key: t.type, label: typeLabels.value[t.type] || t.type, value: t.count, display: fmt.num(t.count) })))
 

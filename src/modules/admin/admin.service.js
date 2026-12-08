@@ -135,6 +135,14 @@ class AdminService {
     const tenant = await prisma.tenant.findUnique({ where: { id } });
     if (!tenant) throw new Error('Tenant not found');
 
+    // The account's own QR anti-ban values (qr.pacer.js): kept only when valid, empty ones dropped
+    if (data.customFeatures && typeof data.customFeatures === 'object' && 'qrSafety' in data.customFeatures) {
+      const qrSafety = require('../whatsapp/qr.pacer').cleanSettings(data.customFeatures.qrSafety);
+      data.customFeatures = { ...data.customFeatures };
+      if (qrSafety) data.customFeatures.qrSafety = qrSafety;
+      else delete data.customFeatures.qrSafety;
+    }
+
     return prisma.tenant.update({
       where: { id },
       data: {
@@ -145,6 +153,52 @@ class AdminService {
         currency: data.currency !== undefined ? data.currency : tenant.currency
       }
     });
+  }
+
+  /**
+   * The account's QR numbers today, for its admin page: messages sent, the limit (the account's own or the default,
+   * lower while a newly linked phone warms up), and the settings in force.
+   */
+  async getQrSafety(tenantId) {
+    const qrPacer = require('../whatsapp/qr.pacer');
+    const qrNumbers = require('../whatsapp/qr.numbers');
+    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: { customFeatures: true } });
+    if (!tenant) throw Object.assign(new Error('Tenant not found'), { status: 404 });
+
+    const own = qrPacer.cleanSettings(tenant.customFeatures?.qrSafety) || {};
+    const settings = qrPacer.settingsFrom(own);
+    const rows = await prisma.whatsAppChannel.findMany({
+      where: { tenantId, providerType: qrNumbers.PROVIDER, status: { not: qrNumbers.REMOVED } },
+      select: { id: true, name: true, phoneNumber: true, status: true, settings: true },
+      orderBy: { createdAt: 'asc' }
+    });
+    const numbers = await Promise.all(rows.map(async (row) => {
+      const s = qrNumbers.settingsOf(row);
+      const limit = qrPacer.limitFor(s.linkedAt, settings);
+      return {
+        id: row.id,
+        name: row.name || '',
+        phoneNumber: row.phoneNumber || null,
+        status: row.status,
+        error: s.error || null,
+        sentToday: await qrPacer.sentToday(row.id),
+        limit: Number.isFinite(limit) ? limit : null,
+        warmupDay: qrPacer.warmupDayOf(s.linkedAt, settings)
+      };
+    }));
+    const seconds = (ms) => Math.round(ms / 100) / 10;
+    return {
+      own,
+      inForce: { dailyLimit: settings.dailyLimit, gapMin: seconds(settings.gapMinMs), gapMax: seconds(settings.gapMaxMs), warmup: settings.warmup },
+      defaults: {
+        dailyLimit: qrPacer.DEFAULTS.dailyLimit,
+        gapMin: seconds(qrPacer.DEFAULTS.gapMinMs),
+        gapMax: seconds(qrPacer.DEFAULTS.gapMaxMs),
+        warmupStart: qrPacer.WARMUP_START,
+        warmupDays: qrPacer.WARMUP_DAYS
+      },
+      numbers
+    };
   }
 
   /**
@@ -408,7 +462,9 @@ class AdminService {
       where: {
         tenantId,
         createdAt: { gte: startOfMonth },
-        status: { in: ['SENT', 'DELIVERED', 'READ'] }
+        status: { in: ['SENT', 'DELIVERED', 'READ'] },
+        // A QR number's keyword auto-replies are in the log for the statistics only: they are not billed
+        messageType: { not: 'AUTO_REPLY' }
       },
       _count: {
         id: true

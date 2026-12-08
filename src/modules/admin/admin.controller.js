@@ -84,6 +84,14 @@ class AdminController {
     }
   }
 
+  async getQrSafety(req, res, next) {
+    try {
+      res.json({ success: true, data: await adminService.getQrSafety(req.params.id) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async addMetaChannel(req, res, next) {
     try {
       const { phoneNumber, metaPhoneNumberId, metaWabaId, metaAccessToken, metaAppSecret, displayPhoneNumber, name } = req.body;

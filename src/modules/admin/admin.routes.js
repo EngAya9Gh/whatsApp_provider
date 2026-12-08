@@ -106,6 +106,7 @@ router.get('/tenants/:id', adminAuth, adminController.getTenantById.bind(adminCo
 router.put('/tenants/:id/plan', adminAuth, adminController.updatePlan.bind(adminController));
 router.put('/tenants/:id/toggle', adminAuth, adminController.toggleTenant.bind(adminController));
 router.put('/tenants/:id/settings', adminAuth, adminController.updateSettings.bind(adminController));
+router.get('/tenants/:id/qr-safety', adminAuth, adminController.getQrSafety.bind(adminController));
 router.post('/tenants/:id/meta-channel', adminAuth, adminController.addMetaChannel.bind(adminController));
 router.post('/tenants/:id/meta-channels/:channelId/test', adminAuth, adminController.testMetaConnection.bind(adminController));
 router.put('/tenants/:id/password', adminAuth, adminController.resetTenantPassword.bind(adminController));

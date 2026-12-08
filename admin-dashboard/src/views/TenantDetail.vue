@@ -248,6 +248,55 @@
             </div>
           </div>
         </section>
+
+        <section id="qr-safety" class="td-card">
+          <h2 class="td-h2">{{ t('حماية أرقام الباركود من الحظر', 'QR number ban protection') }}</h2>
+          <p class="td-help">{{ t('كل رقم باركود ببعت رسالة وحدة بكل مرة، بفاصل عشوائي بين الرسالة والتانية، ولحد يومي. الرقم المربوط جديد بيبلش بحد أقل وبيكبر خلال أسبوعين. فاضي = الافتراضي. التغيير بيوصل للإرسال خلال دقيقة.', 'Each QR number sends one message at a time, a random gap apart, up to a daily limit. A newly linked number starts lower and grows over two weeks. Empty = the default. A change reaches the sending within a minute.') }}</p>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="flex flex-col gap-2">
+              <b class="text-sm">{{ t('الحد اليومي لكل رقم', 'Daily limit per number') }}</b>
+              <div class="flex items-center gap-3 flex-wrap">
+                <input v-model="qrDailyLimit" type="number" min="0" step="1" dir="ltr" :placeholder="String(qrSafety?.defaults?.dailyLimit ?? '')" class="td-input w-28" />
+                <div class="td-chips">
+                  <button type="button" :class="{ on: qrDailyLimit === '' }" @click="qrDailyLimit = ''">{{ t('الافتراضي', 'Default') }}</button>
+                  <button type="button" :class="{ on: qrDailyLimit === 0 }" @click="qrDailyLimit = 0">{{ t('بلا حد', 'No limit') }}</button>
+                </div>
+              </div>
+              <small class="td-note m-0">{{ t('الافتراضي', 'Default') }}: {{ qrSafety?.defaults?.dailyLimit ?? '—' }} {{ t('رسالة باليوم', 'a day') }}</small>
+            </div>
+            <div class="flex flex-col gap-2">
+              <b class="text-sm">{{ t('الفاصل بين الرسائل (بالثواني)', 'Gap between messages (seconds)') }}</b>
+              <div class="flex items-center gap-2" dir="ltr">
+                <input v-model="qrGapMin" type="number" min="1" max="300" step="1" :placeholder="String(qrSafety?.defaults?.gapMin ?? '')" class="td-input w-20" :aria-label="t('أقل فاصل', 'Shortest gap')" />
+                <span>–</span>
+                <input v-model="qrGapMax" type="number" min="1" max="600" step="1" :placeholder="String(qrSafety?.defaults?.gapMax ?? '')" class="td-input w-20" :aria-label="t('أطول فاصل', 'Longest gap')" />
+              </div>
+              <small class="td-note m-0">{{ t('الافتراضي', 'Default') }}: {{ qrSafety?.defaults?.gapMin ?? '—' }}–{{ qrSafety?.defaults?.gapMax ?? '—' }} · {{ t('الفاصل بينختار عشوائياً بكل مرة', 'picked at random each time') }}</small>
+            </div>
+            <div class="flex flex-col gap-2">
+              <b class="text-sm">{{ t('تسخين الرقم الجديد', 'Warm-up of a new number') }}</b>
+              <div class="td-chips">
+                <button type="button" :class="{ on: qrWarmup }" @click="qrWarmup = true">{{ t('شغّال', 'On') }}</button>
+                <button type="button" :class="{ on: !qrWarmup }" @click="qrWarmup = false">{{ t('موقّف', 'Off') }}</button>
+              </div>
+              <small v-if="qrSafety" class="td-note m-0">{{ t(`بيبلش بـ ${qrSafety.defaults.warmupStart} رسالة باليوم وبيوصل للحد اليومي بعد ${qrSafety.defaults.warmupDays} يوم`, `Starts at ${qrSafety.defaults.warmupStart} a day and reaches the daily limit after ${qrSafety.defaults.warmupDays} days`) }}</small>
+            </div>
+          </div>
+          <div v-if="qrSafety?.numbers?.length" class="overflow-x-auto mt-4">
+            <table class="td-table">
+              <thead><tr><th>{{ t('الرقم', 'Number') }}</th><th>{{ t('الحالة', 'Status') }}</th><th>{{ t('بعت اليوم / الحد', 'Sent today / limit') }}</th><th>{{ t('التسخين', 'Warm-up') }}</th></tr></thead>
+              <tbody>
+                <tr v-for="n in qrSafety.numbers" :key="n.id">
+                  <td><span dir="ltr">{{ n.phoneNumber ? `+${n.phoneNumber}` : '—' }}</span><small v-if="n.name" class="td-note"> · {{ n.name }}</small></td>
+                  <td><span class="td-tag" :class="n.error === 'BANNED' ? 'amber' : n.status === 'CONNECTED' ? 'green' : ''">{{ qrStatusText(n) }}</span></td>
+                  <td dir="ltr">{{ n.sentToday ?? '—' }} / {{ n.limit ?? '∞' }}</td>
+                  <td>{{ n.warmupDay ? t(`اليوم ${n.warmupDay} من ${qrSafety.defaults.warmupDays}`, `Day ${n.warmupDay} of ${qrSafety.defaults.warmupDays}`) : '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <small class="td-note">{{ t('حسب الإعدادات المحفوظة. اليوم بتوقيت الرياض.', 'Per the saved settings. Days are in Riyadh time.') }}</small>
+          </div>
+        </section>
       </div>
 
       <!-- ── Wallet & billing ── -->
@@ -732,6 +781,34 @@ const planLimitText = (planKey) => {
   const n = plan[planKey]
   return n === null || n === undefined ? t('بلا حد', 'no limit') : String(n)
 }
+// The account's own QR anti-ban values (customFeatures.qrSafety, read by qr.pacer.js); empty = the default
+const qrSafety = ref(null)
+const loadQrSafety = async () => {
+  try { qrSafety.value = (await axios.get(api('/qr-safety'), auth())).data.data } catch { /* the card shows the inputs only */ }
+}
+const setQrSafety = (change) => {
+  const own = { ...(settingsForm.value.customFeatures?.qrSafety || {}) }
+  change(own)
+  setCustom('qrSafety', Object.keys(own).length ? own : undefined)
+}
+const ownQr = (key) => computed({
+  get: () => settingsForm.value.customFeatures?.qrSafety?.[key] ?? '',
+  set: (value) => {
+    const n = value === '' || value === null ? null : Math.max(0, Math.floor(Number(value)))
+    setQrSafety(own => { if (n === null || Number.isNaN(n)) delete own[key]; else own[key] = n })
+  }
+})
+const qrDailyLimit = ownQr('dailyLimit')
+const qrGapMin = ownQr('gapMin')
+const qrGapMax = ownQr('gapMax')
+const qrWarmup = computed({
+  get: () => settingsForm.value.customFeatures?.qrSafety?.warmup !== false,
+  set: (on) => setQrSafety(own => { if (on) delete own.warmup; else own.warmup = false })
+})
+const qrStatusText = (n) => n.error === 'BANNED' ? t('محظور', 'Banned')
+  : n.status === 'CONNECTED' ? t('متصل', 'Connected')
+  : n.status === 'CONNECTING' ? t('عم يرتبط', 'Linking')
+  : t('مفصول', 'Disconnected')
 const aiQuotaTokens = computed({
   get: () => settingsForm.value.customFeatures?.aiQuota?.monthlyTokens ?? '',
   set: (value) => {
@@ -789,6 +866,7 @@ const changed = computed(() => {
     features: pick(before.customFeatures, isFeature) !== pick(now.customFeatures, isFeature),
     ai: pick(before.customFeatures, k => k === 'aiQuota') !== pick(now.customFeatures, k => k === 'aiQuota'),
     numbers: pick(before.customFeatures, k => k === 'limits') !== pick(now.customFeatures, k => k === 'limits'),
+    qr: pick(before.customFeatures, k => k === 'qrSafety') !== pick(now.customFeatures, k => k === 'qrSafety'),
     billing: before.deductBalance !== now.deductBalance || before.currency !== now.currency
       || pick(before.customFeatures, k => k === 'billing') !== pick(now.customFeatures, k => k === 'billing')
   }
@@ -798,6 +876,7 @@ const changedLabels = computed(() => [
   changed.value.features && t('الميزات', 'Features'),
   changed.value.ai && t('حصة الذكاء الاصطناعي', 'AI quota'),
   changed.value.numbers && t('حد الأرقام', 'Number limits'),
+  changed.value.qr && t('حماية أرقام الباركود', 'QR protection'),
   changed.value.billing && t('قواعد الفوترة', 'Billing rules')
 ].filter(Boolean))
 const discardChanges = () => { settingsForm.value = JSON.parse(saved.value) }
@@ -808,7 +887,7 @@ const TAB_KEYS = ['overview', 'access', 'billing', 'channels', 'support']
 const tab = ref(TAB_KEYS.includes(String(route.hash).slice(1)) ? String(route.hash).slice(1) : 'overview')
 const tabs = computed(() => [
   { key: 'overview', icon: 'grid', label: t('نظرة عامة', 'Overview') },
-  { key: 'access', icon: 'sliders', label: t('الباقة والصلاحيات', 'Plan & access'), dirty: changed.value.limit || changed.value.features || changed.value.ai || changed.value.numbers },
+  { key: 'access', icon: 'sliders', label: t('الباقة والصلاحيات', 'Plan & access'), dirty: changed.value.limit || changed.value.features || changed.value.ai || changed.value.numbers || changed.value.qr },
   { key: 'billing', icon: 'wallet', label: t('المحفظة والفوترة', 'Wallet & billing'), dirty: changed.value.billing },
   { key: 'channels', icon: 'phone', label: t('الأرقام والـ API', 'Numbers & API') },
   { key: 'support', icon: 'shield', label: t('الدعم والأمان', 'Support & security') }
@@ -902,6 +981,7 @@ const updateSettings = async () => {
     const res = await axios.put(api('/settings'), settingsForm.value, auth())
     applyTenant({ ...tenant.value, ...res.data.data })
     loadAddons() // the account's number limits may have changed
+    loadQrSafety() // and its QR numbers' limits
     notify(t('انحفظت التغييرات', 'Changes saved'))
   } catch (err) {
     notify(errText(err, t('ما انحفظت التغييرات', 'Could not save')), 'err')
@@ -1165,6 +1245,7 @@ function init() {
   loadWalletTx(true)
   loadSessions()
   loadAddons()
+  loadQrSafety()
 }
 onMounted(() => {
   init()

@@ -123,6 +123,13 @@ class SessionManager {
     qrPacer.setLinkedAt(channelId, linkedAt);
   }
 
+  /** The auto-reply in the message log: the number's statistics then show everything it sent (not billed) */
+  _logAutoReply(tenantId, channelId, phone, status, errorMessage = null) {
+    prisma.messageLog.create({
+      data: { tenantId, channelId, phone, messageType: 'AUTO_REPLY', status, ...(errorMessage && { errorMessage: String(errorMessage).slice(0, 500) }) }
+    }).catch(err => logger.warn(`[AutoResponder] Reply to ${phone} not logged: ${err.message}`));
+  }
+
   /** May this rule auto-reply in this chat now? (once per AUTO_REPLY_COOLDOWN_MS) */
   _mayAutoReply(channelId, chatJid, ruleId) {
     const key = `${channelId}|${chatJid}|${ruleId}`;
@@ -192,7 +199,10 @@ class SessionManager {
       browser: ['Ubuntu', 'Chrome', '120.0.6099.109'],
       connectTimeoutMs: 60000,
       keepAliveIntervalMs: 25000,
-      qrTimeout: 40000
+      qrTimeout: 40000,
+      // Not "online" for as long as we are connected (Baileys' default): a number online around the clock does
+      // not look like a person, and the phone stops getting notifications while another device is online
+      markOnlineOnConnect: false
     });
 
     this.sessions.set(channelId, sock);
@@ -453,11 +463,15 @@ class SessionManager {
                     await sleep(qrPacer.typingMs(payload.text || payload.caption || ''));
                     await live.sendPresenceUpdate('paused', chatJid).catch(() => {});
                     return live.sendMessage(chatJid, payload);
-                  }).then(() => {
+                  }, { tenantId }).then(() => {
+                    this._logAutoReply(tenantId, channelId, senderPhone, 'SENT');
                     try {
                       require('../webhook/webhook.service').dispatchClientSync(tenantId, senderPhone);
                     } catch (e) {}
-                  }).catch(err => logger.warn(`[AutoResponder] Reply to ${senderPhone} on number ${channelId} not sent: ${err.message}`));
+                  }).catch(err => {
+                    logger.warn(`[AutoResponder] Reply to ${senderPhone} on number ${channelId} not sent: ${err.message}`);
+                    this._logAutoReply(tenantId, channelId, senderPhone, 'FAILED', err.message);
+                  });
                 }
                 break; // Stop after first match
               }

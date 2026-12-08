@@ -690,7 +690,7 @@ class AnalyticsService {
         failed: curFailed,
         successRate: pct(curSent, cur.length),
         recipients: new Set(cur.map(l => l.phone)).size,
-        byType: ['OTP', 'CUSTOM', 'INTERACTIVE'].map(type => ({ type, count: cur.filter(l => l.messageType === type).length }))
+        byType: ['OTP', 'CUSTOM', 'INTERACTIVE', 'AUTO_REPLY'].map(type => ({ type, count: cur.filter(l => l.messageType === type).length }))
       },
       // The rows count every send that did not fail, a queued one too; the average divides the "Sent" total
       // (QR sends are logged once sent or failed, so the two agree in practice)
