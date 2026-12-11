@@ -2,16 +2,6 @@ const adminService = require('./admin.service');
 const logger = require('../../utils/logger');
 
 class AdminController {
-  async login(req, res, next) {
-    try {
-      const { email, password } = req.body;
-      const result = await adminService.login(email, password);
-      res.json({ success: true, data: result });
-    } catch (error) {
-      res.status(401).json({ error: error.message });
-    }
-  }
-
   async getStats(req, res, next) {
     try {
       const stats = await adminService.getStats();

@@ -4,6 +4,8 @@
 const qrNumbers = require('./qr.numbers');
 const whatsappService = require('./whatsapp.service');
 const { allowedChannelIds } = require('../channels/channel.access');
+const qrEvents = require('../events/qr.events');
+const { actorOf } = require('../events/tenant.events');
 
 /** Who is linking: the employee linking from their own panel receives the QR in their own room */
 const linkingBy = (req) => (req.isSubUser && !qrNumbers.canManage(req) ? req.subUser.id : null);
@@ -59,6 +61,7 @@ class QrNumbersController {
         return refuse(res, 403, 'FORBIDDEN', 'You do not have permission to link numbers');
       }
       const started = await whatsappService.connect(tenantId, number.id, { by: linkingBy(req) });
+      qrEvents.linkStarted(tenantId, number.id, actorOf(req));
       send(res, 201, { ...started, number: (await qrNumbers.list(tenantId, { allowedIds: [number.id] }))[0] || null });
     } catch (error) {
       next(error);
@@ -80,7 +83,9 @@ class QrNumbersController {
   async connect(req, res, next) {
     try {
       const number = await qrNumbers.assertCanLink(req, req.params.channelId);
-      send(res, 200, await whatsappService.connect(req.tenant.id, number.id, { by: linkingBy(req) }));
+      const started = await whatsappService.connect(req.tenant.id, number.id, { by: linkingBy(req) });
+      qrEvents.linkStarted(req.tenant.id, number.id, actorOf(req));
+      send(res, 200, started);
     } catch (error) {
       next(error);
     }
@@ -90,7 +95,9 @@ class QrNumbersController {
   async disconnect(req, res, next) {
     try {
       const number = await qrNumbers.assertCanLink(req, req.params.channelId);
-      send(res, 200, await whatsappService.disconnect(req.tenant.id, number.id));
+      const result = await whatsappService.disconnect(req.tenant.id, number.id);
+      qrEvents.unlinked(req.tenant.id, number.id, actorOf(req));
+      send(res, 200, result);
     } catch (error) {
       next(error);
     }
@@ -116,6 +123,7 @@ class QrNumbersController {
       const number = await qrNumbers.get(req.tenant.id, req.params.channelId);
       await whatsappService.disconnect(req.tenant.id, number.id);
       await qrNumbers.markRemoved(req.tenant.id, number.id);
+      qrEvents.removed(req.tenant.id, number.id, actorOf(req));
       send(res, 200, { channelId: number.id, status: qrNumbers.REMOVED });
     } catch (error) {
       next(error);

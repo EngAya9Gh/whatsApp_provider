@@ -1,31 +1,43 @@
 const express = require('express');
 const adminController = require('./admin.controller');
-const jwt = require('jsonwebtoken');
-const config = require('../../config/env');
+const adminAuthService = require('./admin.auth');
 
 const router = express.Router();
 
-// Admin Auth Middleware (inline - separate from tenant middleware)
-const adminAuth = (req, res, next) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
+// Every admin route below is guarded (admin.auth.js): an admin token, opened with the current password
+const { adminAuth, adminAuthPending, clientIp } = adminAuthService;
+const answer = (fn) => async (req, res, next) => {
   try {
-    const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, config.jwt.secret);
-    if (decoded.role !== 'ADMIN') {
-      return res.status(403).json({ error: 'Forbidden: Admin access required' });
-    }
-    req.admin = decoded;
-    next();
+    res.json({ success: true, data: await fn(req, res) });
   } catch (err) {
-    return res.status(401).json({ error: 'Invalid or expired token' });
+    if (!err?.status) return next(err);
+    if (err.retryAfter) res.set('Retry-After', String(err.retryAfter));
+    res.status(err.status).json({ success: false, error: err.message, code: err.code || null });
   }
 };
 
-// Public: Admin Login
-router.post('/auth/login', adminController.login.bind(adminController));
+// Sign in (public): 10 wrong passwords in 15 minutes from one address, then 15 minutes' wait
+router.post('/auth/login', answer(req => adminAuthService.login(req.body?.email, req.body?.password, { ip: clientIp(req) })));
+// Who is signed in, and a new password (also for a session opened with the default password)
+router.get('/auth/me', adminAuthPending, answer(() => adminAuthService.me()));
+router.put('/auth/password', adminAuthPending, answer(req => adminAuthService.changePassword(req.body?.currentPassword, req.body?.newPassword, { ip: clientIp(req) })));
+
+// Server logs of the three pm2 processes (server.logs.js): the files, the last lines (search, level), a download
+router.get('/system/logs', adminAuth, answer(() => require('./server.logs').listFiles()));
+router.get('/system/logs/:name', adminAuth, answer(req => require('./server.logs').readFile(req.params.name, req.query)));
+router.get('/system/logs/:name/download', adminAuth, async (req, res, next) => {
+  try {
+    await require('./server.logs').streamFile(req.params.name, res);
+  } catch (err) {
+    if (res.headersSent) return res.end();
+    err?.status ? res.status(err.status).json({ success: false, error: err.message }) : next(err);
+  }
+});
+
+// The companies' event logs (modules/events): one company's, and the warnings and errors of all of them
+router.get('/tenants/:id/events', adminAuth, answer(req => require('../events/tenant.events').list(req.params.id, req.query)));
+router.get('/tenants/:id/events/summary', adminAuth, answer(req => require('../events/tenant.events').summary(req.params.id)));
+router.get('/events', adminAuth, answer(req => require('../events/tenant.events').listAll(req.query)));
 
 // Protected: Admin routes
 router.get('/stats', adminAuth, adminController.getStats.bind(adminController));

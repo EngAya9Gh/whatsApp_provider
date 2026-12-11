@@ -84,6 +84,9 @@ app.use('/api/v1/api-channels', require('./modules/apichannel/apichannel.routes'
 app.use('/api/v1/social', require('./modules/social/social.routes'));
 app.use('/api/v1/tiktok', require('./modules/tiktok/tiktok.routes'));
 app.use('/api/v1/integrations/google', require('./modules/integrations/google.routes'));
+// Online stores: Salla's notifications (signed, no login) and the dashboard's store pages
+app.use('/api/v1/integrations/salla', require('./modules/stores/salla/salla.webhook'));
+app.use('/api/v1/stores', require('./modules/stores/stores.routes'));
 app.use('/api/v1/payments', require('./modules/payments/payment.routes'));
 // Signed webhooks for the account's own systems and partners (message.received, conversation.*)
 app.use('/api/v1/webhooks', require('./modules/webhooks/webhooks.routes'));

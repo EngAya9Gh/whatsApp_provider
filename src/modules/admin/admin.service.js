@@ -1,39 +1,12 @@
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const config = require('../../config/env');
 const logger = require('../../utils/logger');
 const axios = require('axios');
 
 const prisma = require('../../config/prisma');
 
-// Admin credentials are stored in env variables (no DB table needed for single admin)
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@wakeel.tech';
-const ADMIN_PASSWORD_HASH = process.env.ADMIN_PASSWORD_HASH || '';
-
 class AdminService {
-  async login(email, password) {
-    if (email !== ADMIN_EMAIL) {
-      throw new Error('Invalid credentials');
-    }
-
-    // If no hash set, use a default password for first-time setup
-    if (!ADMIN_PASSWORD_HASH) {
-      if (password !== 'admin123456') {
-        throw new Error('Invalid credentials');
-      }
-    } else {
-      const valid = await bcrypt.compare(password, ADMIN_PASSWORD_HASH);
-      if (!valid) throw new Error('Invalid credentials');
-    }
-
-    const token = jwt.sign(
-      { role: 'ADMIN', email },
-      config.jwt.secret,
-      { expiresIn: '8h' }
-    );
-
-    return { token, email, role: 'ADMIN' };
-  }
+  // Signing in, the password and the guard of the admin routes: admin.auth.js
 
   async getStats() {
     const [totalTenants, activeTenants, totalMessages, failedMessages] = await Promise.all([

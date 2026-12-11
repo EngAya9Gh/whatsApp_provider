@@ -9,6 +9,7 @@ const socketService = require('../../services/socket.service');
 const prisma = require('../../config/prisma');
 const qrNumbers = require('./qr.numbers');
 const qrPacer = require('./qr.pacer');
+const qrEvents = require('../events/qr.events');
 // One folder per QR number: sessions/<channel id> (accounts from before several numbers had sessions/<tenant id>,
 // moved by migrateLegacySessions)
 const SESSIONS_DIR = process.env.WA_SESSIONS_DIR || path.join(__dirname, '../../../sessions');
@@ -25,6 +26,20 @@ if (!fs.existsSync(SESSIONS_DIR)) {
 // after a 405. When nothing answers, Baileys' own version is used.
 const WA_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
 const CONNECTION_FAILURE = 405;
+// Asked by WhatsApp right after a scan (and now and then): a new connection at once, not a failed attempt
+const RESTART_REQUIRED = 515;
+// A linked number whose connection closed tries again and again, waiting longer each time (3 s, 10 s, 30 s,
+// 1 min, 2 min, then every 5 min), ±20 % so numbers that dropped together do not all knock at the same moment.
+// QR_RECONNECT_DELAYS_MS (e.g. 3000,10000,30000) replaces the steps.
+const RECONNECT_DELAYS_MS = (() => {
+  const steps = String(process.env.QR_RECONNECT_DELAYS_MS || '3000,10000,30000,60000,120000,300000').split(',').map(Number).filter(n => Number.isFinite(n) && n >= 0);
+  return steps.length ? steps : [3000];
+})();
+const reconnectDelay = (attempt) => Math.round(RECONNECT_DELAYS_MS[Math.min(Math.max(attempt, 1), RECONNECT_DELAYS_MS.length) - 1] * (0.8 + Math.random() * 0.4));
+// After this many failed attempts in a row the dashboard shows the number disconnected (error CONNECTION_LOST).
+// Its session is kept and the attempts go on until it opens, is logged out from the phone, banned or unlinked:
+// a network outage must never cost the customer a new scan.
+const LOST_AFTER_ATTEMPTS = Math.max(1, Number(process.env.QR_LOST_AFTER_ATTEMPTS) || 3);
 const waVersion = { value: null, at: 0 };
 // A keyword auto-reply goes once to the same chat for the same rule within this time: two bots answering each
 // other, or a customer repeating the keyword, must not turn into a stream of messages from the number
@@ -62,7 +77,9 @@ class SessionManager {
   constructor() {
     this.sessions = new Map(); // channelId -> sock
     this.qrs = new Map(); // channelId -> latest qr
-    this.reconnectAttempts = new Map(); // channelId -> attempt count
+    this.reconnectAttempts = new Map(); // channelId -> failed attempts in a row
+    this.reconnectTimers = new Map(); // channelId -> the next attempt (cancelled when the number is unlinked)
+    this.lostSince = new Map(); // channelId -> when the connection of a linked number closed (first of a series)
     this.tenants = new Map(); // channelId -> tenantId of a session held here
     this.autoReplied = new Map(); // "channel|chat|rule" -> when that auto-reply went (AUTO_REPLY_COOLDOWN_MS)
     // Dashboard events (the QR, connection status, button replies) go through socket.service: this
@@ -159,6 +176,28 @@ class SessionManager {
     }
   }
 
+  /** The next attempt to connect the number, in `ms` (a pending one is replaced) */
+  _scheduleReconnect(channelId, ms) {
+    clearTimeout(this.reconnectTimers.get(channelId));
+    const timer = setTimeout(() => {
+      this.reconnectTimers.delete(channelId);
+      this.createSession(channelId).catch(err => {
+        // Removed from the account meanwhile: nothing to reconnect
+        if (err?.status === 404) {
+          this.reconnectAttempts.delete(channelId);
+          this.lostSince.delete(channelId);
+          return;
+        }
+        // The database or the disk failed this time: the attempts must not stop for that
+        const attempts = (this.reconnectAttempts.get(channelId) || 0) + 1;
+        this.reconnectAttempts.set(channelId, attempts);
+        logger.warn(`[WhatsApp QR] Number ${channelId} not reconnected (attempt ${attempts}): ${err?.message || err}`);
+        this._scheduleReconnect(channelId, reconnectDelay(attempts));
+      });
+    }, ms);
+    this.reconnectTimers.set(channelId, timer);
+  }
+
   async createSession(channelId) {
     channelId = String(channelId);
     if (this.sessions.has(channelId)) {
@@ -184,6 +223,10 @@ class SessionManager {
       state = auth.state;
       saveCreds = auth.saveCreds;
     }
+
+    // A phone is linked on this session (its scan succeeded once): such a session is never thrown away for a
+    // connection that fails, only when the phone logs it out or WhatsApp bans the number
+    const isLinked = () => Boolean(state?.creds?.me?.id || state?.creds?.registered);
 
     // Baileys' own logs: warnings and errors only (info prints every frame, and the QR, into the pm2 logs)
     const baileysLogger = pino({ level: process.env.BAILEYS_LOG_LEVEL || 'warn' });
@@ -233,6 +276,14 @@ class SessionManager {
         // Signed webhooks: message.received (QR numbers have no Live Chat, so it leaves from here)
         require('../webhooks/webhook.events').qrMessageReceived(tenantId, msg, channelId)
           .catch(e => logger.warn(`[Webhooks] QR message.received: ${e.message}`));
+
+        // "1" / "2" answering a connected store's cash-on-delivery question (modules/stores): nothing else answers it
+        const plainText = msg.message?.conversation || msg.message?.extendedTextMessage?.text || '';
+        if (plainText && plainText.trim().length <= 12) {
+          const storeReply = await require('../stores/store.service').fromQrText(tenantId, channelId, senderPhone, plainText)
+            .catch(e => { logger.warn(`[Stores] QR answer: ${e.message}`); return { handled: false }; });
+          if (storeReply.handled) continue;
+        }
 
         // Button Reply
         const btnReply = msg.message?.buttonsResponseMessage;
@@ -500,8 +551,11 @@ class SessionManager {
         // 403: WhatsApp banned the phone. Reconnecting cannot help (and keeps knocking from a banned number)
         const isBanned = statusCode === DisconnectReason.forbidden;
         const shouldReconnect = !isLoggedOut && !isBanned;
+        const linked = isLinked();
+        const phone = sock.user?.id ? String(sock.user.id).split(':')[0] : null;
+        const errorText = lastDisconnect?.error?.message || null;
 
-        logger.warn(`Number ${channelId} (tenant ${tenantId}) connection closed. StatusCode: ${statusCode} | Error: ${lastDisconnect?.error?.message} | Reconnecting: ${shouldReconnect}`);
+        logger.warn(`Number ${channelId} (tenant ${tenantId}) connection closed. StatusCode: ${statusCode} | Error: ${errorText} | Linked: ${linked} | Reconnecting: ${shouldReconnect}`);
         // Refused for an outdated version: ask for the current one before the next attempt
         if (statusCode === CONNECTION_FAILURE) await currentWaVersion({ refresh: true });
         this.sessions.delete(channelId);
@@ -510,37 +564,63 @@ class SessionManager {
           const attempts = (this.reconnectAttempts.get(channelId) || 0) + 1;
           this.reconnectAttempts.set(channelId, attempts);
 
-          // Stop infinite loop: if no QR was ever generated after 3 attempts, give up
-          if (attempts >= 3 && !this.qrs.get(channelId)) {
-            logger.error(`Number ${channelId} failed to get QR after ${attempts} attempts. Marking DISCONNECTED.`);
-            this.reconnectAttempts.delete(channelId);
-            // Delete empty session folder so next connect starts fresh
-            if (fs.existsSync(sessionPath)) {
-              try { fs.rmSync(sessionPath, { recursive: true, force: true }); } catch(e) {}
+          if (!linked) {
+            // Waiting for a scan, and no QR came after 3 attempts: give up. The folder holds no phone yet
+            if (attempts >= 3 && !this.qrs.get(channelId)) {
+              logger.error(`Number ${channelId} failed to get QR after ${attempts} attempts. Marking DISCONNECTED.`);
+              this.reconnectAttempts.delete(channelId);
+              if (fs.existsSync(sessionPath)) {
+                try { fs.rmSync(sessionPath, { recursive: true, force: true }); } catch (e) {}
+              }
+              await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED' });
+              this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED' }, linkingBy);
+              qrEvents.linkFailed(tenantId, channelId, { code: statusCode, attempts });
+              return;
             }
-            await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED' });
-            this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED' }, linkingBy);
+            this._scheduleReconnect(channelId, 3000);
             return;
           }
 
-          setTimeout(() => this.createSession(channelId).catch(err => logger.warn(`[WhatsApp QR] Number ${channelId} not reconnected: ${err.message}`)), 3000);
-        } else if (isBanned) {
-          logger.error(`Number ${channelId} (tenant ${tenantId}) was banned by WhatsApp (403). Its campaigns are stopped.`);
-          this._trash(sessionPath, 'banned_');
-          await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED', error: 'BANNED' });
-          this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED', error: 'BANNED' }, linkingBy);
-          await require('../campaign/campaign.service').stopNumberCampaigns(tenantId, channelId)
-            .catch(err => logger.error(`[WhatsApp QR] Campaigns of banned number ${channelId} not stopped: ${err.message}`));
+          // A linked phone: its session stays, and the attempts go on, waiting longer each time. A first 515
+          // (asked right after a scan) is routine: at once, and not in the company's log
+          if (!this.lostSince.has(channelId)) this.lostSince.set(channelId, Date.now());
+          const routine = statusCode === RESTART_REQUIRED && attempts === 1;
+          const wait = routine ? 0 : reconnectDelay(attempts);
+          if (!routine) qrEvents.disconnected(tenantId, channelId, { code: statusCode, error: errorText, attempt: attempts, nextInMs: wait, phone });
+          if (attempts === LOST_AFTER_ATTEMPTS) {
+            logger.error(`Number ${channelId} (tenant ${tenantId}) not reconnected after ${attempts} attempts: shown disconnected, the attempts go on`);
+            await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED', error: 'CONNECTION_LOST' });
+            this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED', error: 'CONNECTION_LOST' }, linkingBy);
+            qrEvents.connectionLost(tenantId, channelId, { code: statusCode, attempts, phone });
+          }
+          this._scheduleReconnect(channelId, wait);
         } else {
-          // Logged out from the phone
-          logger.info(`Number ${channelId} (tenant ${tenantId}) logged out.`);
-          this._trash(sessionPath, '');
-          await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED' });
-          this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED' }, linkingBy);
+          this.reconnectAttempts.delete(channelId);
+          this.lostSince.delete(channelId);
+          if (isBanned) {
+            logger.error(`Number ${channelId} (tenant ${tenantId}) was banned by WhatsApp (403). Its campaigns are stopped.`);
+            this._trash(sessionPath, 'banned_');
+            await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED', error: 'BANNED' });
+            this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED', error: 'BANNED' }, linkingBy);
+            qrEvents.banned(tenantId, channelId, { phone });
+            await require('../campaign/campaign.service').stopNumberCampaigns(tenantId, channelId)
+              .catch(err => logger.error(`[WhatsApp QR] Campaigns of banned number ${channelId} not stopped: ${err.message}`));
+          } else {
+            // Logged out: from the phone (Linked devices), or by WhatsApp
+            logger.info(`Number ${channelId} (tenant ${tenantId}) logged out.`);
+            this._trash(sessionPath, '');
+            await this._setStatus(tenantId, channelId, { status: 'DISCONNECTED', error: 'LOGGED_OUT' });
+            this._notify(tenantId, channelId, 'status', { status: 'DISCONNECTED', error: 'LOGGED_OUT' }, linkingBy);
+            qrEvents.loggedOut(tenantId, channelId, { code: statusCode, error: errorText, phone });
+          }
         }
       } else if (connection === 'open') {
-        // Reset reconnect counter on successful connection
+        // What led here: a scan (its QR was shown), or a connection that closed and is back
+        const scanned = this.qrs.has(channelId);
+        const downSince = this.lostSince.get(channelId);
+        const attempts = this.reconnectAttempts.get(channelId) || 0;
         this.reconnectAttempts.delete(channelId);
+        this.lostSince.delete(channelId);
         this.qrs.delete(channelId);
 
         // Extract phone number from the session
@@ -554,6 +634,7 @@ class SessionManager {
         }).catch(() => null);
         if (twin) {
           logger.warn(`Number ${channelId}: phone ${phone} is already linked on number ${twin.id} of tenant ${tenantId}. Unlinking.`);
+          qrEvents.alreadyLinked(tenantId, channelId, { phone, twinId: twin.id });
           await this.deleteSession(channelId, { error: 'ALREADY_LINKED', phone });
           return;
         }
@@ -562,6 +643,8 @@ class SessionManager {
         await this._warmUp(channelId, phone);
         await this._setStatus(tenantId, channelId, { status: 'CONNECTED', phone, error: null });
         this._notify(tenantId, channelId, 'status', { status: 'CONNECTED', phone }, linkingBy);
+        if (scanned) qrEvents.linked(tenantId, channelId, { phone });
+        else if (downSince) qrEvents.reconnected(tenantId, channelId, { downMs: Date.now() - downSince, attempts, phone });
       }
     });
 
@@ -589,6 +672,9 @@ class SessionManager {
     channelId = String(channelId);
     this.qrs.delete(channelId); // a QR of the old session can no longer be scanned
     this.reconnectAttempts.delete(channelId);
+    this.lostSince.delete(channelId);
+    clearTimeout(this.reconnectTimers.get(channelId)); // no attempt to bring back what is unlinked
+    this.reconnectTimers.delete(channelId);
     const sock = this.sessions.get(channelId);
     if (sock) {
       this.sessions.delete(channelId);
@@ -657,17 +743,19 @@ class SessionManager {
       // A scan that was waiting when the process stopped cannot finish: its QR is gone
       await prisma.whatsAppChannel.updateMany({ where: { providerType: qrNumbers.PROVIDER, status: 'CONNECTING' }, data: { status: 'DISCONNECTED' } });
 
-      const numbers = await prisma.whatsAppChannel.findMany({
-        where: { providerType: qrNumbers.PROVIDER, status: 'CONNECTED', tenant: { isActive: true } },
-        select: { id: true, tenantId: true }
-      });
+      // Connected numbers, and linked numbers still trying to reconnect when the process stopped (their
+      // session is kept: CONNECTION_LOST)
+      const numbers = (await prisma.whatsAppChannel.findMany({
+        where: { providerType: qrNumbers.PROVIDER, status: { in: ['CONNECTED', 'DISCONNECTED'] }, tenant: { isActive: true } },
+        select: { id: true, tenantId: true, status: true, settings: true }
+      })).filter(n => n.status === 'CONNECTED' || qrNumbers.settingsOf(n).error === 'CONNECTION_LOST');
       logger.info(`Restoring ${numbers.length} active WhatsApp sessions...`);
       const tenants = new Set();
       for (const number of numbers) {
         tenants.add(number.tenantId);
         // Without its folder the phone is no longer linked: a QR nobody waits for would only loop
         if (!fs.existsSync(path.join(SESSIONS_DIR, number.id))) {
-          await prisma.whatsAppChannel.update({ where: { id: number.id }, data: { status: 'DISCONNECTED' } }).catch(() => {});
+          if (number.status === 'CONNECTED') await prisma.whatsAppChannel.update({ where: { id: number.id }, data: { status: 'DISCONNECTED' } }).catch(() => {});
           continue;
         }
         await this.createSession(number.id).catch(err => logger.error(`[WhatsApp QR] Number ${number.id} not restored: ${err.message}`));

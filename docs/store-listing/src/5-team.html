@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+  .body { display: grid; grid-template-columns: 1fr 200px; height: 430px; }
+  .conv { display: flex; flex-direction: column; background: #F7F5F2; }
+  .ch { background: white; padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
+  .ch b { font-size: 15px; }
+  .msgs { flex: 1; padding: 14px; display: flex; flex-direction: column; gap: 9px; }
+  .m { background: white; border-radius: 14px; padding: 9px 12px; font-size: 13.5px; line-height: 1.6; max-width: 82%; align-self: flex-start; box-shadow: 0 1px 2px rgba(15,23,42,.06); }
+  .m.out { align-self: flex-end; background: var(--o); color: white; }
+  .pay { align-self: flex-end; background: white; border: 1px solid var(--o-line); border-radius: 14px; padding: 10px 12px; font-size: 13px; width: 220px; }
+  .pay b { display: block; }
+  .pay .go { display: block; text-align: center; background: var(--o); color: white; border-radius: 9px; padding: 7px; margin-top: 8px; font-weight: 700; }
+  .ai { margin: 0 14px 12px; background: white; border: 1px dashed var(--o-line); border-radius: 12px; padding: 8px 12px; font-size: 12.5px; color: var(--muted); }
+  .ai b { color: var(--o); }
+  .side { border-inline-end: 1px solid var(--line); background: #FCFCFD; padding: 14px; font-size: 13px; }
+  .side h4 { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  .ord { border: 1px solid var(--line); border-radius: 12px; padding: 9px 10px; margin-bottom: 9px; background: white; }
+  .ord b { display: block; font-size: 13.5px; }
+  .ord .r { display: flex; justify-content: space-between; align-items: center; margin-top: 5px; color: var(--muted); }
+</style></head>
+<body>
+  <div class="blob" style="width:760px;height:760px;left:-120px;top:20px"></div>
+  <div class="brand"><svg viewBox="0 0 29 29"><rect width="13" height="13" rx="4" fill="#FF6600"/><rect x="16" width="13" height="13" rx="6.5" fill="#1E293B" fill-opacity=".3"/><rect y="16" width="13" height="13" rx="6.5" fill="#334155"/><rect x="16" y="16" width="13" height="13" rx="4" fill="#FF6600"/></svg>وكيل</div>
+  <div class="slide">
+    <div class="copy">
+      <h1>فريقك كامل<em>على رقم واحد</em></h1>
+      <p class="lead">المحادثات تتوزّع على موظفيك تلقائياً، وطلبات العميل أمامك جنب المحادثة، ورابط الدفع يُرسل بضغطة.</p>
+      <div class="chips">
+        <span class="chip"><i></i>توزيع تلقائي وتذاكر</span>
+        <span class="chip"><i></i>ردود مقترحة بالذكاء الاصطناعي</span>
+        <span class="chip"><i></i>ميسّر و Tap</span>
+      </div>
+    </div>
+    <div class="visual">
+      <div class="window" style="width:590px">
+        <div class="wbar"><i></i><i></i><i></i></div>
+        <div class="body">
+          <div class="conv">
+            <div class="ch"><b>نورة</b><span class="pill o">مُسندة إلى: ريم</span></div>
+            <div class="msgs">
+              <div class="m">أبغى أطلب نفس العطر مرة ثانية</div>
+              <div class="pay"><b>رابط دفع · 249 ر.س</b><span style="color:var(--muted)">طلب رقم 1071</span><span class="go">ادفع الآن</span></div>
+              <div class="m">تم الدفع، شكراً لكم 🌸</div>
+            </div>
+            <div class="ai"><b>رد مقترح:</b> شكراً نورة! وصلنا الدفع وطلبك قيد التجهيز.</div>
+          </div>
+          <div class="side">
+            <h4>طلبات العميل</h4>
+            <div class="ord"><b>#1071</b><div class="r"><span>249 ر.س</span><span class="pill ok">مدفوع</span></div></div>
+            <div class="ord"><b>#1018</b><div class="r"><span>410 ر.س</span><span class="pill gray">تم التوصيل</span></div></div>
+            <div class="ord"><b>#0987</b><div class="r"><span>95 ر.س</span><span class="pill gray">تم التوصيل</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body></html>

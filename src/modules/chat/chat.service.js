@@ -47,9 +47,11 @@ function normalizeWhatsAppMessage(msg, channelId) {
       out.interactiveId = msg.interactive.list_reply.id;
     }
   } else if (msg.type === 'button') {
-    // A quick-reply button of a template (a campaign's buttons) was tapped
+    // A quick-reply button of a template was tapped (a campaign's buttons, a store app's "Confirm order").
+    // The payload is what the sender put on the button; Meta sends the button's text when none was set.
     out.type = 'INTERACTIVE';
     out.content = msg.button?.text || msg.button?.payload || '';
+    out.interactiveId = msg.button?.payload || null;
   } else if (msg.type === 'location' && msg.location) {
     // The customer shared a place (or their live location's first point)
     try {
@@ -651,7 +653,12 @@ class ChatService {
     const flowEngine = require('../flows/flow.engine');
     const flowInput = { text: content, interactiveId, previousInboundAt };
     let flowWillHandle = false;
-    if (ratingValue && targetTicketId) {
+    // A button of a connected store's message ("Confirm order"): answered by the store integration, not a
+    // question for the team or a flow (modules/stores)
+    const storeAnswer = typeof interactiveId === 'string' && interactiveId.startsWith('STORE:');
+    if (storeAnswer) {
+      // Shown in the conversation, nothing else
+    } else if (ratingValue && targetTicketId) {
       await ticketsService.saveTicketRating(tenantId, targetTicketId, ratingValue);
       content = `[العميل قام بتقييم التذكرة: ${ratingValue} نجوم]`;
       ticketId = targetTicketId;
@@ -706,6 +713,12 @@ class ChatService {
           .catch(e => logger.warn('[ChatService] Could not link the website chat: ' + e.message));
       }
 
+      // The store's cash-on-delivery answer moves the order on the store and thanks the customer
+      if (storeAnswer && customerPhone) {
+        await require('../stores/store.service').fromButton(tenantId, customerPhone, interactiveId)
+          .catch(e => logger.warn('[ChatService] Store answer failed: ' + e.message));
+      }
+
       // WhatsApp flow of this channel
       const flowHandled = flowWillHandle ? await flowEngine.handleInbound(tenantId, channelId, thread, flowInput) : false;
 
@@ -716,7 +729,7 @@ class ChatService {
       }
 
       // Outside the channel's working hours → automatic away reply (not for rating replies, not when a flow answered)
-      if (!ratingValue && !flowHandled) {
+      if (!ratingValue && !flowHandled && !storeAnswer) {
         const hoursService = require('../workforce/hours.service');
         hoursService.sendAwayMessageIfClosed(tenantId, channelId, thread)
           .catch(e => logger.error('[ChatService] Away message failed: ' + e.message));

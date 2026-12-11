@@ -7,11 +7,14 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// The admin dashboard's password, once set from the dashboard or scripts/admin/set-password.js (admin.auth.js):
+// the row of ADMIN_EMAIL with password_changed_at. Rows without it (such as the seed's) never sign anyone in.
 model Admin {
-  id           String   @id @default(uuid())
-  email        String   @unique
-  passwordHash String   @map("password_hash")
-  createdAt    DateTime @default(now()) @map("created_at")
+  id                String    @id @default(uuid())
+  email             String    @unique
+  passwordHash      String    @map("password_hash")
+  passwordChangedAt DateTime? @map("password_changed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
 
   @@map("admins")
 }

@@ -68,6 +68,8 @@ const startServer = async () => {
       require('./services/alertScheduler').start();
       // Unpaid payment links whose gateway notification never came
       require('./services/paymentScheduler').start();
+      // Connected stores' cart reminders and review requests
+      require('./services/storeScheduler').start();
       // Meta campaigns go out in waves per WhatsApp number
       require('./modules/campaign/campaign.dispatcher').start();
     }
@@ -95,6 +97,7 @@ const shutdown = () => {
     require('./services/retentionScheduler').stop();
     require('./services/alertScheduler').stop();
     require('./services/paymentScheduler').stop();
+    require('./services/storeScheduler').stop();
     require('./services/chatWake').stop();
     if (runsBackground) require('./modules/campaign/campaign.dispatcher').stop();
     if (runsBackground) require('./modules/webhooks/webhook.delivery').stop();

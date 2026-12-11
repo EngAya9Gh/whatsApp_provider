@@ -5,6 +5,8 @@ const whatsappService = require('./whatsapp.service');
 const qrNumbers = require('./qr.numbers');
 const { allowedChannelIds } = require('../channels/channel.access');
 const logger = require('../../utils/logger');
+const qrEvents = require('../events/qr.events');
+const { actorOf } = require('../events/tenant.events');
 
 class WhatsAppController {
   /** Starts linking the default number (the account's first number when it has none yet) */
@@ -14,6 +16,7 @@ class WhatsAppController {
       const number = (await qrNumbers.defaultNumber(tenantId))
         || await qrNumbers.create(tenantId, { by: req.isSubUser ? req.subUser.id : null });
       const result = await whatsappService.connect(tenantId, number.id);
+      qrEvents.linkStarted(tenantId, number.id, actorOf(req));
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       logger.error('WhatsApp Connect error:', error);
@@ -26,6 +29,7 @@ class WhatsAppController {
       const tenantId = req.tenant.id;
       const number = await qrNumbers.defaultNumber(tenantId);
       const result = number ? await whatsappService.disconnect(tenantId, number.id) : { status: 'DISCONNECTED' };
+      if (number) qrEvents.unlinked(tenantId, number.id, actorOf(req));
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       logger.error('WhatsApp Disconnect error:', error);

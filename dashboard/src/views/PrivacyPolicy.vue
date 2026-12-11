@@ -29,6 +29,7 @@
             <li><strong>بيانات تسجيل الدخول عبر فيسبوك:</strong> عند ربط رقمك عبر نافذة Facebook الرسمية نحصل على اسمك وصورة ملفك الشخصي بحسب ما توافق عليه في تلك النافذة، دون أي صلاحية للنشر على فيسبوك.</li>
             <li><strong>المعرفات التقنية للربط:</strong> مفاتيح الربط (Access Tokens)، ومعرفات الأعمال في واتساب (WABA IDs و Phone Number IDs)، وأرقام الهواتف المرتبطة بالحساب.</li>
             <li><strong>بيانات المحادثات:</strong> نصوص الرسائل الصادرة والواردة، وبيانات عملائك الذين تتواصل معهم (مثل الأسماء والأرقام)، والوسائط المتبادلة (صور، مستندات، إلخ)، والملاحظات الداخلية لفريقك.</li>
+            <li><strong>بيانات متجرك الإلكتروني (عند تثبيت تطبيق وكيل في سلة أو زد):</strong> بيانات المتجر الأساسية (الاسم، الرابط، بيانات المالك للتواصل)، والطلبات (الرقم، الحالة، المبلغ، طريقة الدفع، المنتجات، رقم تتبع الشحنة)، والعملاء أصحاب الطلبات (الاسم، رقم الجوال، البريد)، والسلات المتروكة. نقرأ فقط الصلاحيات التي توافق عليها عند التثبيت، ونستخدمها لإرسال الإشعارات التي تفعّلها وعرض طلبات العميل لفريقك. ولا نعدّل في متجرك إلا حالة الطلب عندما يؤكد العميل طلب الدفع عند الاستلام أو يلغيه، إذا فعّلت هذه الميزة.</li>
           </ul>
         </section>
 
@@ -44,6 +45,7 @@
             <li><strong>Google (Gemini):</strong> عند استخدامك ميزات الذكاء الاصطناعي (ملخص المحادثة، اقتراح مرحلة العميل، الموظف الذكي) تُرسل نصوص المحادثة المعنية إلى خدمة Gemini من Google لمعالجتها. هذه الميزات اختيارية.</li>
             <li><strong>مزودو الاستضافة:</strong> خوادم المنصة مستضافة لدى <strong>Hostinger</strong> في ألمانيا، وتُخزّن المحادثات في قاعدة بيانات <strong>MongoDB Atlas</strong> (على Google Cloud في الهند). يعالجون البيانات نيابةً عنا لتشغيل الخدمة فقط.</li>
             <li><strong>التكاملات التي تضبطها بنفسك:</strong> مثل نظام CRM أو روابط Webhook، تُرسل إليها البيانات التي تختارها فقط.</li>
+            <li><strong>منصات المتاجر (سلة وزد):</strong> عند تثبيت تطبيقنا تصلنا بيانات متجرك منها عبر واجهاتها الرسمية، ونرسل إليها فقط تحديث حالة الطلب الذي يؤكده عميلك أو يلغيه. مفاتيح الوصول إلى متجرك محفوظة لدينا مشفّرة.</li>
           </ul>
         </section>
 
@@ -58,6 +60,7 @@
           <ul>
             <li><strong>طلب حذف البيانات:</strong> أرسل بريداً إلى <a :href="`mailto:${COMPANY.email}?subject=${encodeURIComponent('طلب حذف بيانات')}`" dir="ltr">{{ COMPANY.email }}</a> من البريد المسجّل في حسابك بعنوان «طلب حذف بيانات»، وسنحذف حسابك ومحادثاتك وبيانات عملائك من خوادمنا نهائياً خلال 30 يوماً، ونؤكد لك ذلك بالبريد.</li>
             <li><strong>إلغاء تفويض فيسبوك:</strong> يمكنك إزالة صلاحية تطبيقنا من إعدادات فيسبوك (الإعدادات ← التطبيقات ومواقع الويب) أو من إعدادات مدير الأعمال الخاص بك (Meta Business Manager) في أي وقت.</li>
+            <li><strong>حذف التطبيق من سلة أو زد:</strong> عند حذف تطبيق وكيل من متجرك نحذف مفاتيح الوصول فوراً ونتوقف عن قراءة بياناته، ونحذف بيانات الطلبات والسلات المحفوظة لدينا خلال 30 يوماً، وتبقى محادثاتك في حساب وكيل حتى تطلب حذفها.</li>
           </ul>
         </section>
 
@@ -99,6 +102,7 @@
             <li><strong>Facebook Login data:</strong> when you connect your number through the official Facebook window, we receive your name and profile picture as you approve in that window, with no permission to post on Facebook.</li>
             <li><strong>Technical connection identifiers:</strong> Access Tokens, WhatsApp Business identifiers (WABA IDs and Phone Number IDs), and the phone numbers linked to the account.</li>
             <li><strong>Conversation data:</strong> sent and received messages, details of the customers you communicate with (such as names and numbers), exchanged media (images, documents, etc.), and your team's internal notes.</li>
+            <li><strong>Your online store's data (when you install the Wakeel app on Salla or Zid):</strong> basic store details (name, address, the owner's contact details), orders (number, status, amount, payment method, products, shipment tracking number), the customers who placed them (name, mobile, email), and abandoned carts. We read only the permissions you approve when installing, and use them to send the notifications you turn on and to show a customer's orders to your team. We change nothing in your store except an order's status when your customer confirms or cancels a cash-on-delivery order, if you turn that feature on.</li>
           </ul>
         </section>
 
@@ -114,6 +118,7 @@
             <li><strong>Google (Gemini):</strong> when you use AI features (conversation summary, customer stage suggestions, the AI agent), the relevant conversation text is sent to Google's Gemini service for processing. These features are optional.</li>
             <li><strong>Hosting providers:</strong> the platform's servers are hosted by <strong>Hostinger</strong> in Germany, and conversations are stored in <strong>MongoDB Atlas</strong> (on Google Cloud in India). They process data on our behalf only to run the service.</li>
             <li><strong>Integrations you set up:</strong> such as a CRM or webhook URLs receive only the data you choose to send them.</li>
+            <li><strong>Store platforms (Salla and Zid):</strong> when you install our app, your store's data reaches us from them through their official APIs, and we send them only the status update of an order your customer confirms or cancels. The keys to your store are stored encrypted.</li>
           </ul>
         </section>
 
@@ -128,6 +133,7 @@
           <ul>
             <li><strong>Request data deletion:</strong> email <a :href="`mailto:${COMPANY.email}?subject=${encodeURIComponent('Data deletion request')}`">{{ COMPANY.email }}</a> from your account's registered email with the subject "Data deletion request". We permanently delete your account, conversations and customer data from our servers within 30 days and confirm by email.</li>
             <li><strong>Revoke Facebook access:</strong> you can remove our app's access at any time from Facebook settings (Settings → Apps and Websites) or from your Meta Business Manager settings.</li>
+            <li><strong>Remove the app from Salla or Zid:</strong> when you remove the Wakeel app from your store we delete its access keys at once and stop reading its data, and delete the stored order and cart data within 30 days. Your conversations stay in your Wakeel account until you ask us to delete them.</li>
           </ul>
         </section>
 

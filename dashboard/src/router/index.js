@@ -55,6 +55,7 @@ const routes = [
   { path: '/inbox-settings', component: () => import('../views/InboxSettings.vue'), meta: { requiresAuth: true } },
   { path: '/payments', component: () => import('../views/Payments.vue'), meta: { requiresAuth: true } },
   { path: '/webchat', component: () => import('../views/WebchatWidgets.vue'), meta: { requiresAuth: true } },
+  { path: '/stores', component: () => import('../views/StoreApps.vue'), meta: { requiresAuth: true } },
   { path: '/connect-social', component: () => import('../views/ConnectSocial.vue'), meta: { requiresAuth: true } },
   { path: '/teams', component: () => import('../views/TeamsShifts.vue'), meta: { requiresAuth: true } },
   { path: '/analytics/meta', component: () => import('../views/AnalyticsMeta.vue'), meta: { requiresAuth: true } },
